@@ -48,7 +48,8 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check
-          arguments: --all-features -W unmaintained
+          arguments: --all-features
+          command-arguments: -W unmaintained
 
   machete:
     name: cargo machete (unused deps)
