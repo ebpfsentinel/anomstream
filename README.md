@@ -182,6 +182,7 @@ RCF hyperparameter bounds follow AWS SageMaker and are enforced at build time: [
 | `serde`           | ❌      | State serialisation                                                                                                           |
 | `postcard`        | ❌      | Compact binary persistence (implies `serde`)                                                                                  |
 | `serde_json`      | ❌      | JSON persistence (implies `serde`)                                                                                            |
+| `packed-cut`      | ❌      | Narrows `Cut` to `{u8 dim, f32 value}` (8 B instead of 16 B); caps the dimension at 256, snapshots wire-incompatible with default builds |
 | `audit-integrity` | ❌      | HMAC-SHA256-chained tamper-evident `AuditChain` (pulls `hmac` + `sha2` + `subtle`; implies `triage + std + serde + postcard`) |
 | `full`            | ❌      | Convenience alias for `core + triage + hotpath + std + parallel + serde + postcard + serde_json + audit-integrity`            |
 
@@ -235,6 +236,19 @@ done | tee vus_pr.log
 ```
 
 `core/examples/tsb_ad_m_eval.rs` scores with `DynamicForest<128>` on a 50/50 calibration / scoring split; swap the detector there.
+
+## Develop
+
+MSRV 1.99, edition 2024, stable channel (`rust-toolchain.toml`).
+
+```bash
+cargo test --workspace                            # unit tests
+cargo test --workspace --no-default-features      # the no_std surface
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo audit
+cargo deny check
+```
 
 ## License
 
