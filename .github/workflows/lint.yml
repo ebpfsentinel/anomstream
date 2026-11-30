@@ -1,6 +1,6 @@
 name: Lint
 
-# Reusable family workflow - fmt + clippy (×2 feature scopes).
+# Reusable family workflow - action pins + fmt + clippy (×2 feature scopes).
 # Called from `ci.yml` (weekly and on demand).
 # Standalone via `workflow_dispatch` for ad-hoc runs.
 
@@ -19,17 +19,47 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # A tag or a branch is a pointer its owner can move, so an action named by
+  # one runs whatever it points at on the day of the run. Every third-party
+  # action is named by its commit, the version in a trailing comment. The one
+  # exception is the shared security floor, a reusable workflow of the release
+  # repository called at its major tag on purpose: that repository is ours and
+  # moves the tag only by a reviewed release.
+  pins:
+    name: every action pinned to a sha
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Refuse an action named by a tag or a branch
+        run: |
+          set -eu
+          bad=$(grep -rnE '^[[:space:]]*(-[[:space:]]*)?uses:' .github \
+            | grep -vE 'uses:[[:space:]]*\./' \
+            | grep -vE 'uses:[[:space:]]*[^@[:space:]]+@[0-9a-f]{40}([[:space:]]|$)' \
+            | grep -vE 'uses:[[:space:]]*ebpfsentinel/ebpfsentinel-release/\.github/workflows/security-scan\.yml@v[0-9]+([[:space:]]|$)' \
+            || true)
+          if [ -n "$bad" ]; then
+            printf '%s\n' "$bad"
+            echo "::error::every action must be pinned to a full commit sha, with the version in a trailing comment"
+            exit 1
+          fi
+
   fmt:
     name: rustfmt
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: inputs.version != ''
         uses: ./.github/actions/stamp-version
         with:
           version: ${{ inputs.version }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: rustfmt
       - uses: ./.github/actions/cargo-fmt
@@ -39,15 +69,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: inputs.version != ''
         uses: ./.github/actions/stamp-version
         with:
           version: ${{ inputs.version }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/cargo-clippy
         with:
           scope: --workspace --all-targets --all-features
@@ -57,15 +87,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - if: inputs.version != ''
         uses: ./.github/actions/stamp-version
         with:
           version: ${{ inputs.version }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
           components: clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: ./.github/actions/cargo-clippy
         with:
           scope: --workspace --no-default-features
