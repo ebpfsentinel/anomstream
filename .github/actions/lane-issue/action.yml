@@ -1,0 +1,52 @@
+# One issue per scheduled lane. A lane that runs on a schedule has nobody
+# watching the run, so a red run alone is a failure nobody reads: the first
+# failure opens an issue titled after the lane, each further failure comments
+# on that same issue, and the first green run closes it. Called by a last job
+# that needs every job of the lane, with `if: always()`.
+#
+# The job calling it needs `issues: write`. It uses the GitHub CLI the runner
+# image ships and no third-party action.
+name: Report a scheduled lane
+description: Open, update or close the one issue that tracks a scheduled lane.
+
+inputs:
+  lane:
+    description: The lane's name. The issue is titled after it, so keep it stable.
+    required: true
+  failed:
+    description: "'true' when a job of the lane failed or was cancelled."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Open, update or close the lane's issue
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        LANE: ${{ inputs.lane }}
+        FAILED: ${{ inputs.failed }}
+        RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      run: |
+        set -euo pipefail
+        label=scheduled-lane
+        title="Scheduled lane failing: ${LANE}"
+        number="$(gh issue list --state open --limit 500 --json number,title |
+          jq -r --arg t "$title" '[.[] | select(.title == $t) | .number][0] // empty')"
+        if [ "$FAILED" = true ]; then
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --body "Failed again: ${RUN_URL}"
+            echo "::notice::lane ${LANE} failed, issue #${number} updated"
+          else
+            gh label create "$label" --force --color B60205 \
+              --description "A lane that runs on a schedule is failing" >/dev/null
+            gh issue create --title "$title" --label "$label" --body "$(printf '%s\n\n%s\n' \
+              "The scheduled lane \`${LANE}\` failed: ${RUN_URL}" \
+              "This issue is updated on every further failure and closed by the first green run.")"
+            echo "::notice::lane ${LANE} failed, issue opened"
+          fi
+        elif [ -n "$number" ]; then
+          gh issue close "$number" --comment "Green again: ${RUN_URL}"
+          echo "::notice::lane ${LANE} is green, issue #${number} closed"
+        fi

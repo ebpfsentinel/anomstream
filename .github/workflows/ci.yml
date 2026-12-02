@@ -4,11 +4,13 @@ name: CI
 # workflows (lint / test / build / security) on the development
 # sources (no version stamping).
 #
-# Per-commit CI is intentionally disabled - local
-# `cargo fmt && cargo clippy -- -D warnings && cargo test` covers
-# the hot loop. The Monday cron surfaces supply-chain drift
-# (yanked deps, fresh advisories) and `workflow_dispatch` is the
-# pre-tag manual run.
+# Every family answers in under three minutes (longest job, the
+# workspace tests, 2.3 min median over the last ten runs), so the
+# whole set runs on every pull request and every push to main: it
+# is what decides a merge. The Monday cron surfaces supply-chain
+# drift (yanked deps, fresh advisories) on a tree nobody pushed to,
+# and a failing scheduled run opens or updates one issue, closed by
+# the next green run. `workflow_dispatch` is the pre-tag manual run.
 #
 # There is no release workflow here: crates.io publication runs
 # from the ebpfsentinel-release repository, at the commit its
@@ -16,10 +18,17 @@ name: CI
 # version-stamped tree before it publishes.
 
 on:
+  pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
   schedule:
     # Every Monday 03:00 UTC.
     - cron: "0 3 * * 1"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -42,3 +51,23 @@ jobs:
     uses: ./.github/workflows/security.yml
     permissions:
       contents: read
+
+  # Nobody watches a scheduled run, so its result is an issue: opened
+  # or updated on failure, closed by the next green run.
+  report:
+    name: Report the weekly lane
+    needs: [lint, test, build, security]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/actions
+      - uses: ./.github/actions/lane-issue
+        with:
+          lane: anomstream weekly
+          failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
