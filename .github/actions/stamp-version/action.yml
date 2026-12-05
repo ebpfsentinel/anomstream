@@ -1,5 +1,5 @@
 name: Stamp Version
-description: Replace 0.0.0-dev placeholder in all Cargo.toml files and README.md
+description: Replace the 0.0.0-dev placeholder in every Cargo.toml (the README carries no version - its snippets use `cargo add`)
 
 inputs:
   version:
@@ -9,7 +9,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Stamp version in Cargo.toml + README.md
+    - name: Stamp version in Cargo.toml
       shell: bash
       env:
         VERSION: ${{ inputs.version }}
@@ -30,7 +30,3 @@ runs:
         while IFS= read -r f; do
           rewrite "$f" "s/\"0.0.0-dev\"/\"${VERSION}\"/g"
         done < <(find . -name Cargo.toml -exec grep -l '0.0.0-dev' {} +)
-        # README.md - bump documented `cargo add` version snippets.
-        if [ -f README.md ]; then
-          rewrite README.md "s/0\.0\.0-dev/${VERSION}/g"
-        fi

@@ -15,16 +15,18 @@
 
 // --- Default-features smoke ----------------------------------
 //
-// These tests have NO `#[cfg(feature = ...)]` gate so they run
-// under the crate's default feature set (`["core", "std"]`) AND
-// under any superset including `full`. The point is to make
-// breakage of the default surface visible without having to
-// guess which combo CI happens to be running.
+// Gated on exactly the default feature set (`["core", "std"]`),
+// so they run under the defaults AND under any superset including
+// `full`, and the file still compiles when a build turns every
+// feature off. The point is to make breakage of the default
+// surface visible without having to guess which combo CI happens
+// to be running.
 
 /// Default features (`core + std`) must let consumers build a
 /// forest, score against it, and reach the bare cross-cuts
 /// (`MetricsSink`, `SeverityBands`) - the absolute minimum the
 /// crate's `default = ["core", "std"]` declaration commits to.
+#[cfg(all(feature = "core", feature = "std"))]
 #[test]
 fn default_features_build_score_via_facade() {
     use anomstream::{

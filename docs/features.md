@@ -1104,6 +1104,33 @@ no-default-features) and is std-only.
 
 Source: `src/audit_chain.rs`.
 
+### `PayloadChain` - the same chain over caller-encoded bytes
+
+`AuditChain` owns the `AlertRecord` it chains. A store that keeps
+its own payloads (a capture file, a blob written elsewhere) needs
+only the linkage beside them: `PayloadChain::append(payload)`
+returns a `PayloadChainEntry { seq, prev_tag, tag }` with the same
+tag domain, `HMAC-SHA256(key, u64_le(seq) || prev_tag || payload)`,
+so the threat model above holds unchanged - editing a payload
+breaks its tag, deleting one breaks the next `prev_tag`,
+reordering breaks the sequence. The caller decides which bytes are
+chained and must encode them canonically, since the verifier
+recomputes each tag from exactly what it is handed.
+
+`verify_payload_chain(&[(payload, entry)], key, genesis_prev)`
+walks the pairs in order under the same three rules, with
+constant-time tag comparison, and names the failing entry index.
+`PayloadChain::with_genesis(key, prev_tag, seq)` resumes appending
+from persisted `(seq, prev_tag)`; `seq()` and `prev_tag()` read
+the state to persist. `PayloadChainEntry` derives `serde` under the
+`serde` feature. Keys shorter than `AUDIT_CHAIN_MIN_KEY_LEN` are
+refused at construction and at verification.
+
+Types: `PayloadChain`, `PayloadChainEntry`, `verify_payload_chain`.
+Same feature (`audit-integrity`) and dependencies as `AuditChain`.
+
+Source: `src/audit_chain.rs`.
+
 ## Training & retention
 
 ### Cold-start bootstrap
@@ -1259,9 +1286,14 @@ Source: `src/metrics.rs`.
 
 ## Hot-path integration (eBPF ingress)
 
+`anomstream-hotpath` is a standalone public primitive: eBPFsentinel
+Enterprise does not use it. It is published for callers that score
+on an ingress path and update the forest off it.
+
 ### `UpdateSampler` + `update_channel` MPSC split
 
-`anomstream_core::hot_path::UpdateSampler` drops low-value updates
+`anomstream::hot_path::UpdateSampler` (or
+`anomstream_hotpath::UpdateSampler`) drops low-value updates
 before any RCF work. Two decision modes:
 
 - `accept_stride()` - monotonic counter, keeps `1 / keep_every_n`

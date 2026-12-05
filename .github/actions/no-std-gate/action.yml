@@ -1,0 +1,32 @@
+name: no_std gate
+description: >-
+  The no_std promise of the published crates, checked the one way it
+  holds: per crate, never as `--workspace --no-default-features`. That
+  invocation turns every member's features off at once, so the
+  `anomstream` facade loses its `core` re-exports and
+  `anomstream-hotpath` (`#![cfg(feature = "std")]`) compiles to an
+  empty crate - it tests nothing and its test targets fail to build.
+  `test.yml` and the release publish gate both call this action, so
+  the gate that decides a publish runs what CI runs.
+
+inputs:
+  working-directory:
+    description: "Directory holding the workspace root (the release run checks it out under `src`)."
+    required: false
+    default: "."
+
+runs:
+  using: composite
+  steps:
+    - name: cargo test (anomstream-core, std without default features)
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: cargo test -p anomstream-core --no-default-features --features std
+    - name: cargo check (no_std core, triage, with and without serde)
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        cargo check -p anomstream-core --no-default-features
+        cargo check -p anomstream-core --no-default-features --features serde
+        cargo check -p anomstream-triage --no-default-features
+        cargo check -p anomstream-triage --no-default-features --features serde

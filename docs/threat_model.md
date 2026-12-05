@@ -214,6 +214,10 @@ postcard(record))`. Reordering breaks the next entry's
   the `subtle` crate) so a timing oracle cannot leak partial-tag
   matches. `AuditChain::with_genesis(key, prev_tag, seq)`
   resumes appending against persisted chain state.
+  `PayloadChain` / `verify_payload_chain` apply the same tag
+  domain to caller-encoded bytes the caller stores itself; the
+  same four properties hold, provided the caller encodes each
+  payload canonically.
 - **Schema-drift defence**: `AlertRecord` (and its
   `AlertRecordShadow`) carry `#[serde(deny_unknown_fields)]` so a
   newer-producer / older-consumer skew cannot silently drop

@@ -2,6 +2,10 @@
 //! latency-critical ingress paths (eBPF TC action, XDP, per-packet
 //! anomaly classifier).
 //!
+//! A standalone public primitive: eBPFsentinel Enterprise, the
+//! consumer of `anomstream-core` and `anomstream-triage`, does not
+//! use this crate.
+//!
 //! The bare [`anomstream_core::RandomCutForest::update`] costs tens of
 //! microseconds at the AWS-default `(100 trees, 256 samples, D = 16)`
 //! config - an order of magnitude above the few-µs budget a TC action

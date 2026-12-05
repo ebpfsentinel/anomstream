@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "If set, stamp this version into Cargo.toml + README before building."
+        description: "If set, stamp this version into every Cargo.toml before building."
         type: string
         required: false
         default: ""

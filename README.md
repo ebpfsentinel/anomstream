@@ -64,9 +64,12 @@ Bounded-memory summaries reused across detectors.
 - `FeedbackStore` - SOC-label-driven score adjustment, at most `MAX_CAPACITY` (65 536) labels
 - `AlertRecord` / `AlertContext` - immutable alert envelope, unknown fields rejected
 - `AuditChain` / `verify_audit_chain` - HMAC-SHA256-chained tamper-evident audit trail
+- `PayloadChain` / `verify_payload_chain` - the same chain over caller-encoded bytes, for a store that keeps its own payloads and only needs the linkage beside them
 - `ForensicBaseline` - post-hoc distance-to-sample summary
 
 ### Hot-path ingress
+
+A standalone primitive: eBPFsentinel Enterprise does not use it. It is published for callers that score on an ingress path and update the forest off it.
 
 - `UpdateSampler` - stride or per-flow-hash sampler, optionally keyed with a per-instance secret (MITRE ATLAS `AML.T0020`)
 - `PrefixRateCap` - per-prefix admission cap over 256 cache-padded buckets, optionally keyed
@@ -87,22 +90,22 @@ Per-module detail: [docs/features.md](docs/features.md). Threat model: [docs/thr
 | [`anomstream`](meta/)            | Facade: feature-gated re-exports of the three members                                                |
 | [`anomstream-core`](core/)       | Detectors, streaming primitives, shared contracts (`MetricsSink`, `SeverityBands`, `ForestSnapshot`) |
 | [`anomstream-triage`](triage/)   | SOC layer: Platt, SAGE, alert clustering, feedback store, alert record                               |
-| [`anomstream-hotpath`](hotpath/) | Ingress: `UpdateSampler`, `PrefixRateCap`, `update_channel`                                          |
+| [`anomstream-hotpath`](hotpath/) | Ingress: `UpdateSampler`, `PrefixRateCap`, `update_channel` (standalone, no eBPFsentinel consumer)   |
 
-```toml
+```bash
 # Default: core detectors and primitives
-[dependencies]
-anomstream = "0.0.0-dev"
+cargo add anomstream
 
 # Everything, or pick layers
-anomstream = { version = "0.0.0-dev", features = ["full"] }
-anomstream = { version = "0.0.0-dev", features = ["core", "triage", "serde"] }
+cargo add anomstream --features full
+cargo add anomstream --features core,triage,serde
 
 # Member crates directly, for per-member SemVer
-[dependencies]
-anomstream-core   = { version = "0.0.0-dev", features = ["parallel", "serde"] }
-anomstream-triage = { version = "0.0.0-dev" }
+cargo add anomstream-core --features parallel,serde
+cargo add anomstream-triage
 ```
+
+`cargo add` writes the latest published version into your `Cargo.toml`; the version of each release is on its crates.io page and in the release notes.
 
 ## Quickstart
 
@@ -183,7 +186,7 @@ RCF hyperparameter bounds follow AWS SageMaker and are enforced at build time: [
 | `postcard`        | ❌      | Compact binary persistence (implies `serde`)                                                                                  |
 | `serde_json`      | ❌      | JSON persistence (implies `serde`)                                                                                            |
 | `packed-cut`      | ❌      | Narrows `Cut` to `{u8 dim, f32 value}` (8 B instead of 16 B); caps the dimension at 256, snapshots wire-incompatible with default builds |
-| `audit-integrity` | ❌      | HMAC-SHA256-chained tamper-evident `AuditChain` (pulls `hmac` + `sha2` + `subtle`; implies `triage + std + serde + postcard`) |
+| `audit-integrity` | ❌      | HMAC-SHA256-chained tamper-evident `AuditChain` and `PayloadChain` (pulls `hmac` + `sha2` + `subtle`; implies `triage + std + serde + postcard`) |
 | `full`            | ❌      | Convenience alias for `core + triage + hotpath + std + parallel + serde + postcard + serde_json + audit-integrity`            |
 
 The member crates ship `default = []`; enable `std`, `serde` and the rest explicitly when depending on them directly.
@@ -200,21 +203,20 @@ The member crates ship `default = []`; enable `std`, `serde` and the rest explic
 | `ShingledForest`, `DynamicForest`, `DriftAwareForest`, `TenantForestPool`, `MatrixProfile`                                            | `std`                         |
 | `TsbAdMDataset`, `vus_pr` / `range_auc_pr`                                                                                            | `std`                         |
 | `AlertClusterer`, `AlertRecord`, `FeedbackStore`, `PlattCalibrator`, `SageEstimator`, `LshAlertClusterer`                             | `triage` (+ `std`)            |
-| `AuditChain`, `AuditChainEntry`, `verify_audit_chain`, `AUDIT_CHAIN_*` consts                                                         | `audit-integrity`             |
+| `AuditChain`, `AuditChainEntry`, `verify_audit_chain`, `PayloadChain`, `PayloadChainEntry`, `verify_payload_chain`, `AUDIT_CHAIN_*` consts | `audit-integrity`             |
 | `UpdateSampler`, `PrefixRateCap`, `update_channel`, `try_update_channel`, `MetricsSink`, `MAX_CHANNEL_CAPACITY`, `METRICS_BATCH_SIZE` | `hotpath` (+ `std`)           |
 
 ### `no_std` + `alloc`
 
 Everything marked "always" above runs under `#![no_std]` with `alloc`; transcendentals go through `libm`, hash maps fall back to `BTreeMap`.
 
-```toml
-[dependencies]
-anomstream = { version = "…", default-features = false, features = ["core"] }
+```bash
+cargo add anomstream --no-default-features --features core
 # Optional: serde persistence under no_std
-anomstream = { version = "…", default-features = false, features = ["core", "serde"] }
+cargo add anomstream --no-default-features --features core,serde
 ```
 
-CI checks `--no-default-features`, with and without `serde`.
+CI and the publish gate check `anomstream-core` and `anomstream-triage` with `--no-default-features`, with and without `serde`, crate by crate (`.github/actions/no-std-gate`).
 
 ## Performance
 
@@ -242,13 +244,17 @@ done | tee vus_pr.log
 MSRV 1.99, edition 2024, stable channel (`rust-toolchain.toml`).
 
 ```bash
-cargo test --workspace                            # unit tests
-cargo test --workspace --no-default-features      # the no_std surface
+cargo test --workspace --all-features                          # unit tests
+cargo test -p anomstream-core --no-default-features --features std
+cargo check -p anomstream-core --no-default-features            # the no_std surface
+cargo check -p anomstream-triage --no-default-features
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo audit
 cargo deny check
 ```
+
+Never `cargo test --workspace --no-default-features`: it turns every member's features off at once, so the facade loses its `core` re-exports and `anomstream-hotpath` compiles to nothing. The no_std surface is checked crate by crate.
 
 ## License
 

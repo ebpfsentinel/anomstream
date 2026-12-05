@@ -4,9 +4,10 @@
 //! under feature gates so consumers get a single import path
 //! regardless of which layers they pull in:
 //!
-//! ```toml
-//! [dependencies]
-//! anomstream = { version = "0.2", default-features = false, features = ["core", "triage"] }
+//! ```sh
+//! cargo add anomstream                          # default: core + std
+//! cargo add anomstream --features triage        # add the SOC layer
+//! cargo add anomstream --no-default-features --features core   # no_std + alloc
 //! ```
 //!
 //! Feature matrix:
@@ -15,11 +16,13 @@
 //! |---|---|---|
 //! | `core` | `anomstream-core` | Detectors + streaming primitives + `MetricsSink` + `SeverityBands` |
 //! | `triage` | `anomstream-triage` | Platt, SAGE, alert clustering, feedback, audit records |
-//! | `hotpath` | `anomstream-hotpath` | eBPF-style ingress `UpdateSampler` / `PrefixRateCap` / `update_channel` |
+//! | `hotpath` | `anomstream-hotpath` | eBPF-style ingress `UpdateSampler` / `PrefixRateCap` / `update_channel` (standalone primitive, no eBPFsentinel consumer) |
 //!
-//! `triage` and `hotpath` both depend on `core`; enabling them
-//! implies `core`. Default feature set enables all three plus
-//! `std` / `parallel` / `serde` / `postcard` passthroughs.
+//! `triage` and `hotpath` both imply `core` (`hotpath` also
+//! implies `std`). Default: `core` + `std`. `triage`, `hotpath`,
+//! `parallel`, `serde`, `postcard`, `serde_json`, `packed-cut` and
+//! `audit-integrity` are opt-in; `full` enables everything but
+//! `packed-cut`.
 //!
 //! # Consumer DX
 //!

@@ -1,7 +1,7 @@
 name: Test
 
 # Reusable family workflow - workspace tests across (os, rust),
-# core/std test row, no_std build matrix, facade feature matrix,
+# no_std surface (core/std test + no_std builds), facade feature matrix,
 # and `-Z minimal-versions` regression guard.
 #
 # Called from `ci.yml` (weekly and on demand).
@@ -11,7 +11,7 @@ on:
   workflow_call:
     inputs:
       version:
-        description: "If set, stamp this version into Cargo.toml + README before testing."
+        description: "If set, stamp this version into every Cargo.toml before testing."
         type: string
         required: false
         default: ""
@@ -46,16 +46,12 @@ jobs:
       - uses: ./.github/actions/cargo-test
         with:
           scope: --workspace --all-features
-      # `--workspace --no-default-features` would build every member
-      # with its features off - `anomstream-hotpath` is `#![cfg(feature
-      # = "std")]` (whole crate empty) and the `anomstream` facade
-      # loses its `core` re-exports. Scope to `anomstream-core` only.
-      - uses: ./.github/actions/cargo-test
-        with:
-          scope: -p anomstream-core --no-default-features --features std
 
+  # The same action is the release publish gate's no_std step, so a
+  # publish is decided by the commands this job runs. Why it never
+  # runs `--workspace --no-default-features`: see the action.
   no-std-builds:
-    name: no_std build (core, triage)
+    name: no_std surface (core, triage)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -66,18 +62,7 @@ jobs:
           version: ${{ inputs.version }}
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - uses: ./.github/actions/cargo-check
-        with:
-          scope: -p anomstream-core --no-default-features
-      - uses: ./.github/actions/cargo-check
-        with:
-          scope: -p anomstream-core --no-default-features --features serde
-      - uses: ./.github/actions/cargo-check
-        with:
-          scope: -p anomstream-triage --no-default-features
-      - uses: ./.github/actions/cargo-check
-        with:
-          scope: -p anomstream-triage --no-default-features --features serde
+      - uses: ./.github/actions/no-std-gate
 
   feature-matrix:
     name: meta facade feature matrix
