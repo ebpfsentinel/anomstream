@@ -22,11 +22,14 @@ runs:
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: cargo test -p anomstream-core --no-default-features --features std
-    - name: cargo check (no_std core, triage, with and without serde)
+    - name: cargo check (no_std core, triage, with and without serde and the two encoders)
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       run: |
         cargo check -p anomstream-core --no-default-features
         cargo check -p anomstream-core --no-default-features --features serde
+        cargo check -p anomstream-core --no-default-features --features postcard
+        cargo check -p anomstream-core --no-default-features --features serde_json
         cargo check -p anomstream-triage --no-default-features
         cargo check -p anomstream-triage --no-default-features --features serde
+        cargo check -p anomstream-triage --no-default-features --features postcard
