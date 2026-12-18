@@ -72,29 +72,28 @@ Weighted aggregate AUC on the `realKnownCause` subset (7 files):
 
 | Impl                             | Aggregate AUC |
 | -------------------------------- | ------------- |
-| anomstream-core `score_codisp()` | **0.776**     |
+| anomstream-core `score()`        | **0.823**     |
+| anomstream-core `score_codisp()` | 0.776         |
 | AWS Java 4.4.0                   | 0.757         |
 | rrcf 0.4.4                       | 0.748         |
-| anomstream-core `score()`        | 0.719         |
 
 Per-file breakdown:
 
 | File                                   | anomstream-core `score()` | anomstream-core `score_codisp()` | rrcf  | AWS Java  |
 | -------------------------------------- | ------------------------- | -------------------------------- | ----- | --------- |
-| `ambient_temperature_system_failure`   | 0.813                     | **0.813**                        | 0.734 | 0.786     |
-| `cpu_utilization_asg_misconfiguration` | **0.953**                 | 0.939                            | 0.849 | 0.906     |
-| `ec2_request_latency_system_failure`   | 0.709                     | **0.739**                        | 0.481 | 0.482     |
-| `machine_temperature_system_failure`   | 0.578                     | 0.666                            | 0.880 | **0.883** |
-| `nyc_taxi`                             | 0.698                     | **0.721**                        | 0.571 | 0.540     |
-| `rogue_agent_key_hold`                 | 0.145                     | **0.692**                        | 0.535 | 0.633     |
-| `rogue_agent_key_updown`               | 0.633                     | **0.721**                        | 0.657 | 0.542     |
+| `ambient_temperature_system_failure`   | 0.805                     | **0.813**                        | 0.734 | 0.786     |
+| `cpu_utilization_asg_misconfiguration` | **0.976**                 | 0.969                            | 0.849 | 0.906     |
+| `ec2_request_latency_system_failure`   | 0.684                     | **0.706**                        | 0.481 | 0.482     |
+| `machine_temperature_system_failure`   | **0.933**                 | 0.817                            | 0.880 | 0.883     |
+| `nyc_taxi`                             | **0.647**                 | 0.636                            | 0.571 | 0.540     |
+| `rogue_agent_key_hold`                 | **0.797**                 | 0.198                            | 0.535 | 0.633     |
+| `rogue_agent_key_updown`               | 0.501                     | 0.579                            | **0.657** | 0.542 |
 
 anomstream-core ships two scoring APIs: the fast `score()` path
-(isolation depth, rayon-parallel, non-mutating - eBPF-hot-path
-friendly) and the heavier `score_codisp()` path (probe-based,
-mutating, sequential per tree - ~30× slower). rrcf + AWS Java
-use probe-based scoring by default; `score_codisp()` matches
-their semantic and leads the aggregate.
+(expected inverse depth, the formula of the AWS Java library,
+rayon-parallel, non-mutating - eBPF-hot-path friendly) and the
+heavier `score_codisp()` path (probe-based, mutating - ~25× slower),
+which matches the rrcf semantic. `score()` leads the aggregate.
 
-The anomstream-core ignored test pins an aggregate-AUC floor of `0.70`
-as a regression guard.
+The anomstream-core ignored tests pin an aggregate-AUC floor of `0.80`
+for `score()` and `0.70` for the codisp variants, as regression guards.

@@ -225,8 +225,8 @@ CI and the publish gate check `anomstream-core` and `anomstream-triage` with `--
 On the reference laptop (Intel Core i7-1370P), a forest of 100 trees over 16 features:
 
 - scores a point in **22 µs** and learns one in **26 µs**, on a single probe;
-- with `score_codisp`, the scoring AWS Java and rrcf use, reaches a weighted ROC-AUC of **0.776** on NAB `realKnownCause`, against 0.757 for the AWS Java implementation and 0.748 for rrcf;
-- with the same scoring, reaches **0.768** on the 192 TSB-AD-M series it covers, against 0.753 for the AWS Java implementation.
+- with `score()`, reaches a weighted ROC-AUC of **0.823** on NAB `realKnownCause`, against 0.757 for the AWS Java implementation and 0.748 for rrcf;
+- with `score_codisp`, the scoring rrcf uses, reaches **0.768** on the 192 TSB-AD-M series it covers, against 0.753 for the AWS Java implementation; `score()` reaches 0.716 there.
 
 Bench matrix, the method behind these figures and how to run them: [docs/performance.md](docs/performance.md).
 

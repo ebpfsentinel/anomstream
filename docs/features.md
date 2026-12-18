@@ -420,8 +420,7 @@ Composition: run one `PotDetector` per feature dim, collect
 per-dim p-values, pipe through `fisher_combine`. Joint p below
 `1e-3` → anomaly. Orthogonal to RCF - the SPOT bank catches
 per-dim marginal drift that isolation depth misses on
-heterogeneously-distributed multivariate features (architect
-review targets TSB-AD-M AUC lift 0.583 → 0.80+).
+heterogeneously-distributed multivariate features.
 
 Types: `PotDetector`, `SPOT_DEFAULT_QUANTILE`, `SPOT_DEFAULT_ALERT_P`.
 
@@ -758,13 +757,13 @@ Source: `core/src/score_ci.rs`.
 `RandomCutForest::score_codisp(&point)` inserts the probe, walks
 leaf → root in every tree accumulating
 `max(sibling.mass / subtree.mass)` per level, then deletes the
-probe. Matches the rrcf / AWS Java `codisp` semantic - captures
+probe. Matches the rrcf `codisp` semantic - captures
 contextual displacement better than pure isolation depth on
 wide-window anomalies. ~25× slower than `score()`; mutates the
 reservoir per probe (baseline drifts on long eval streams, see
-stateless variant below). On NAB `realKnownCause` lifts
-aggregate AUC from 0.719 (`score()`) to 0.776 - beats rrcf
-(0.748) and AWS Java (0.757).
+stateless variant below). Aggregate AUC 0.776 on NAB
+`realKnownCause` (`score()`: 0.823, rrcf 0.748, AWS Java 0.757)
+and 0.768 on TSB-AD-M (`score()`: 0.716, AWS Java 0.753).
 
 `score_codisp_many(&[points])` - batched variant with per-tree
 shared-walk cache + rayon across trees. Pre-inserts every probe,
@@ -775,7 +774,7 @@ reservoir past batch ≥ sample_size → `EmptyForest`.
 give a **drift-free** codisp estimate via root → leaf descent along
 stored cuts, `max(sibling_mass / subtree_mass)` per depth, zero
 reservoir mutation. Takes `&self`, parallel across trees, preserves
-the frozen baseline exactly. Aggregate AUC 0.763 on NAB, 0.751 on
+the frozen baseline exactly. Aggregate AUC 0.763 on NAB, 0.749 on
 TSB-AD-M - ~0.01-0.02 below the mutating variant but 12× faster on
 NAB (1.09 s full corpus vs 12.6 s). Preferred for long eval
 streams.
