@@ -3,23 +3,22 @@
 //!
 //! Rationale: the score and attribution paths walk the same root→leaf
 //! sequence, touch the same bounding boxes, and compute the same
-//! `dampened = blend · damp` per internal node. The only difference
-//! is how they spread that scalar - scalar score accumulates it
-//! verbatim, attribution splits it across dims via
-//! `per_dim_prob[d] / p`. Walking the tree twice costs a second round
-//! of cache loads + bounding-box probability SIMD passes.
+//! `survival * score_unseen(depth)` per internal node. The only
+//! difference is how they spread it - the scalar score weighs it by
+//! the cut probability, attribution by each dimension's share of that
+//! probability. Walking the tree twice costs a second round of cache
+//! loads + bounding-box probability SIMD passes.
 //!
 //! [`ScoreAttributionVisitor`] folds both accumulators in a single
-//! traversal. Every `accept_internal` call computes the shared
-//! `dampened` once and forwards it to both outputs. At the leaf, the
-//! scalar `score_seen` contribution is added to the scalar
-//! accumulator only - attribution has no leaf contribution by design
-//! (no cut at the leaf to attribute).
+//! traversal. At the leaf, a leaf holding another point is attributed
+//! by the coordinate gap; a leaf holding the queried point adds its
+//! damped share to the scalar only, having no direction to attribute.
 
 use crate::domain::{AnomalyScore, BoundingBox, Cut, DiVector, ensure_finite};
 use crate::error::{RcfError, RcfResult};
 use crate::visitor::Visitor;
-use crate::visitor::scoring::{damp, normalizer, score_seen, score_unseen};
+use crate::visitor::attribution::{scale_to_score, split_over_box, split_over_gap};
+use crate::visitor::scoring::{leaf_score, normalizer, score_unseen};
 
 /// Visitor producing the `(score, attribution)` tuple from one
 /// root→leaf walk.
@@ -39,13 +38,15 @@ use crate::visitor::scoring::{damp, normalizer, score_seen, score_unseen};
 /// ```
 #[derive(Debug, Clone)]
 pub struct ScoreAttributionVisitor<'a> {
-    /// Sum of per-depth dampened contributions - matches
+    /// Expected inverse depth accumulated so far - matches
     /// [`crate::ScalarScoreVisitor::accumulated`].
     accumulated: f64,
     /// Per-dimension attribution accumulator.
     di: DiVector,
     /// Queried point - borrowed for the walk.
     point: &'a [f64],
+    /// Probability that no ancestor visited so far separated the point.
+    survival: f64,
     /// Tree-wide leaf-mass total used for damping + normalisation.
     total_mass: u64,
 }
@@ -69,6 +70,7 @@ impl<'a> ScoreAttributionVisitor<'a> {
             accumulated: 0.0,
             di: DiVector::zeros(point.len()),
             point,
+            survival: 1.0,
             total_mass,
         })
     }
@@ -92,42 +94,37 @@ impl<const D: usize> Visitor<D> for ScoreAttributionVisitor<'_> {
     fn accept_internal(
         &mut self,
         depth: usize,
-        mass: u64,
+        _mass: u64,
         _cut: &Cut,
         bbox: &BoundingBox<D>,
         prob_cut: f64,
         per_dim_prob: &[f64],
     ) {
         let p = prob_cut.clamp(0.0, 1.0);
-        let blend = (1.0 - p) * score_seen(depth, mass) + p * score_unseen(depth, mass);
-        let dampened = blend * damp(mass, self.total_mass);
-        // Scalar accumulator - identical to ScalarScoreVisitor.
-        self.accumulated += dampened;
-
-        // Attribution split - only when prob > 0 (else no dim
-        // contributed to this cut and the shares would divide by zero).
         if p <= 0.0 {
             return;
         }
-        let dim = self.di.dim().min(per_dim_prob.len()).min(bbox.dim());
-        for (d, &dim_prob) in per_dim_prob.iter().take(dim).enumerate() {
-            if dim_prob <= 0.0 {
-                continue;
-            }
-            let share = dim_prob / p;
-            let contribution = dampened * share;
-            if self.point[d] > bbox.max()[d] {
-                let _ = self.di.add_high(d, contribution);
-            } else if self.point[d] < bbox.min()[d] {
-                let _ = self.di.add_low(d, contribution);
-            }
-        }
+        // Scalar accumulator - identical to ScalarScoreVisitor.
+        let level = self.survival * score_unseen(depth);
+        self.accumulated += level * p;
+        self.survival *= 1.0 - p;
+        split_over_box(&mut self.di, self.point, bbox, level, per_dim_prob);
     }
 
-    fn accept_leaf(&mut self, depth: usize, mass: u64, _point_idx: usize) {
-        // Scalar path adds the leaf "seen" contribution; attribution
-        // has no leaf split (no cut to attribute).
-        self.accumulated += score_seen(depth, mass) * damp(mass, self.total_mass);
+    fn accept_leaf(
+        &mut self,
+        depth: usize,
+        mass: u64,
+        _point_idx: usize,
+        leaf_point: &[f64; D],
+        matches: bool,
+    ) {
+        self.accumulated += self.survival * leaf_score(depth, mass, self.total_mass, matches);
+        if !matches {
+            let amount = self.survival * score_unseen(depth);
+            split_over_gap(&mut self.di, self.point, leaf_point, amount);
+        }
+        self.survival = 0.0;
     }
 
     fn needs_per_dim_prob(&self) -> bool {
@@ -135,19 +132,12 @@ impl<const D: usize> Visitor<D> for ScoreAttributionVisitor<'_> {
     }
 
     fn result(self) -> (AnomalyScore, DiVector) {
-        let norm = normalizer(self.total_mass);
-        let raw = if norm > 0.0 {
-            self.accumulated / norm
-        } else {
-            self.accumulated
-        };
+        let raw = self.accumulated * normalizer(self.total_mass);
         let clamped = if raw.is_finite() { raw.max(0.0) } else { 0.0 };
         let score = AnomalyScore::new(clamped).expect("clamped score is finite and non-negative");
 
         let mut di = self.di;
-        if norm > 0.0 {
-            let _ = di.scale(norm);
-        }
+        scale_to_score(&mut di, self.total_mass);
         (score, di)
     }
 }
@@ -203,8 +193,15 @@ mod tests {
                 &per_dim,
             );
         }
-        <ScalarScoreVisitor as Visitor<2>>::accept_leaf(&mut scalar, 3, 1, 0);
-        <ScoreAttributionVisitor<'_> as Visitor<2>>::accept_leaf(&mut merged, 3, 1, 0);
+        <ScalarScoreVisitor as Visitor<2>>::accept_leaf(&mut scalar, 3, 1, 0, &[0.0, 0.5], false);
+        <ScoreAttributionVisitor<'_> as Visitor<2>>::accept_leaf(
+            &mut merged,
+            3,
+            1,
+            0,
+            &[0.0, 0.5],
+            false,
+        );
 
         let s_scalar = <ScalarScoreVisitor as Visitor<2>>::result(scalar);
         let (s_merged, _di) = <ScoreAttributionVisitor<'_> as Visitor<2>>::result(merged);
@@ -233,8 +230,15 @@ mod tests {
                 &per_dim,
             );
         }
-        <AttributionVisitor<'_> as Visitor<2>>::accept_leaf(&mut attr, 3, 1, 0);
-        <ScoreAttributionVisitor<'_> as Visitor<2>>::accept_leaf(&mut merged, 3, 1, 0);
+        <AttributionVisitor<'_> as Visitor<2>>::accept_leaf(&mut attr, 3, 1, 0, &[0.0, 0.5], false);
+        <ScoreAttributionVisitor<'_> as Visitor<2>>::accept_leaf(
+            &mut merged,
+            3,
+            1,
+            0,
+            &[0.0, 0.5],
+            false,
+        );
 
         let di_attr = <AttributionVisitor<'_> as Visitor<2>>::result(attr);
         let (_s, di_merged) = <ScoreAttributionVisitor<'_> as Visitor<2>>::result(merged);

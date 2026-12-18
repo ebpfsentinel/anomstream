@@ -107,7 +107,7 @@ fn serial_and_parallel_arms_agree() {
             let Some(root) = tree.root() else { continue };
             let mass = tree.store().view(root).unwrap().mass();
             let s = tree
-                .traverse(&probe, ScalarScoreVisitor::new(mass))
+                .traverse(&probe, f.point_store(), ScalarScoreVisitor::new(mass))
                 .unwrap();
             total += f64::from(s);
             count += 1;

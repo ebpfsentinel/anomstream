@@ -789,7 +789,7 @@ Source: `core/src/forest/random_cut_forest.rs`, `core/src/tree/random_cut_tree.r
 of two - ~40 % faster than calling `score` + `attribution`
 back-to-back. Uses `ScoreAttributionVisitor` which folds both
 accumulators in one pass; scalar accumulator + per-dim
-attribution split share the same `blend × damp` computation.
+attribution split share the same per-level computation.
 
 Types: `ScoreAttributionVisitor`.
 

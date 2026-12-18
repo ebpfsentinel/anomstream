@@ -3,8 +3,8 @@
 //! callbacks during a root→leaf walk, plus the two production
 //! visitors:
 //!
-//! - [`scalar_score::ScalarScoreVisitor`] - collusive-displacement
-//!   anomaly scoring per Guha et al. (2016) §3.
+//! - [`scalar_score::ScalarScoreVisitor`] - expected-inverse-depth
+//!   anomaly scoring per Guha et al. (2016).
 //! - [`attribution::AttributionVisitor`] - per-feature
 //!   [`crate::DiVector`] attribution exposing which dimensions drove
 //!   the score.
@@ -73,8 +73,20 @@ pub trait Visitor<const D: usize> {
         per_dim_prob: &[f64],
     );
 
-    /// Callback invoked at the matching leaf.
-    fn accept_leaf(&mut self, depth: usize, mass: u64, point_idx: usize);
+    /// Callback invoked at the leaf the walk ends on.
+    ///
+    /// `leaf_point` is the point the leaf holds and `matches` says
+    /// whether it equals the queried point on every coordinate: a walk
+    /// follows the stored cuts, so it can end on a leaf holding a
+    /// different point, and the two cases do not score alike.
+    fn accept_leaf(
+        &mut self,
+        depth: usize,
+        mass: u64,
+        point_idx: usize,
+        leaf_point: &[f64; D],
+        matches: bool,
+    );
 
     /// Consume the visitor and return the accumulated output.
     fn result(self) -> Self::Output;

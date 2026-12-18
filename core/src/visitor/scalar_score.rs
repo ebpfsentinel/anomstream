@@ -1,17 +1,19 @@
-//! Scalar anomaly score visitor - collusive displacement per Guha
-//! et al. (2016) §3.
+//! Scalar anomaly score visitor - expected inverse depth per Guha
+//! et al. (2016), as the AWS reference implementation computes it.
 //!
-//! Walks the path from the root to the leaf matching the queried
-//! point and accumulates
+//! Walks the path from the root to the leaf the queried point lands
+//! on, carrying the probability `survival` that no ancestor separated
+//! the point. At an internal node a random cut separates it with
+//! probability `p`:
 //!
 //! ```text
-//! contribution = ((1 − p) · score_seen + p · score_unseen) · damp
+//! accumulated += survival * p * score_unseen(depth)
+//! survival    *= 1 - p
 //! ```
 //!
-//! at every internal node (where `p` is the probability that a
-//! uniform random cut would isolate the queried point at that
-//! depth). At the leaf the contribution collapses to
-//! `score_seen · damp`. The final score is `accumulated / log2(total_mass)`.
+//! and the leaf closes the sum with `survival * leaf_score`, damped
+//! when the leaf holds the queried point itself. The final score is
+//! `accumulated * log2(total_mass + 1)`.
 
 #[cfg(not(feature = "std"))]
 #[allow(unused_imports)]
@@ -19,7 +21,7 @@ use num_traits::Float;
 
 use crate::domain::{AnomalyScore, BoundingBox, Cut};
 use crate::visitor::Visitor;
-use crate::visitor::scoring::{damp, normalizer, score_seen, score_unseen};
+use crate::visitor::scoring::{leaf_score, normalizer, score_unseen};
 
 /// Visitor that produces a non-negative scalar [`AnomalyScore`].
 ///
@@ -38,8 +40,10 @@ use crate::visitor::scoring::{damp, normalizer, score_seen, score_unseen};
 /// ```
 #[derive(Debug, Clone)]
 pub struct ScalarScoreVisitor {
-    /// Sum of per-depth dampened contributions.
+    /// Expected inverse depth accumulated so far.
     accumulated: f64,
+    /// Probability that no ancestor visited so far separated the point.
+    survival: f64,
     /// Tree-wide leaf-mass total used for damping and normalisation.
     total_mass: u64,
 }
@@ -52,6 +56,7 @@ impl ScalarScoreVisitor {
     pub fn new(total_mass: u64) -> Self {
         Self {
             accumulated: 0.0,
+            survival: 1.0,
             total_mass,
         }
     }
@@ -62,6 +67,14 @@ impl ScalarScoreVisitor {
     #[must_use]
     pub fn accumulated(&self) -> f64 {
         self.accumulated
+    }
+
+    /// Probability that no ancestor visited so far separated the
+    /// point: the weight the rest of the walk still carries.
+    #[inline]
+    #[must_use]
+    pub fn survival(&self) -> f64 {
+        self.survival
     }
 
     /// Tree-wide leaf-mass total this visitor was built with.
@@ -79,32 +92,33 @@ impl<const D: usize> Visitor<D> for ScalarScoreVisitor {
     fn accept_internal(
         &mut self,
         depth: usize,
-        mass: u64,
+        _mass: u64,
         _cut: &Cut,
         _bbox: &BoundingBox<D>,
         prob_cut: f64,
         _per_dim_prob: &[f64],
     ) {
         let p = prob_cut.clamp(0.0, 1.0);
-        let blend = (1.0 - p) * score_seen(depth, mass) + p * score_unseen(depth, mass);
-        self.accumulated += blend * damp(mass, self.total_mass);
+        self.accumulated += self.survival * p * score_unseen(depth);
+        self.survival *= 1.0 - p;
     }
 
     #[inline]
-    fn accept_leaf(&mut self, depth: usize, mass: u64, _point_idx: usize) {
-        // The queried point matched this leaf - contribute as a
-        // "seen" point (no isolation probability at the leaf).
-        self.accumulated += score_seen(depth, mass) * damp(mass, self.total_mass);
+    fn accept_leaf(
+        &mut self,
+        depth: usize,
+        mass: u64,
+        _point_idx: usize,
+        _leaf_point: &[f64; D],
+        matches: bool,
+    ) {
+        self.accumulated += self.survival * leaf_score(depth, mass, self.total_mass, matches);
+        self.survival = 0.0;
     }
 
     #[inline]
     fn result(self) -> AnomalyScore {
-        let norm = normalizer(self.total_mass);
-        let score = if norm > 0.0 {
-            self.accumulated / norm
-        } else {
-            self.accumulated
-        };
+        let score = self.accumulated * normalizer(self.total_mass);
         let clamped = if score.is_finite() {
             score.max(0.0)
         } else {
@@ -126,96 +140,105 @@ mod tests {
         b
     }
 
+    fn internal(v: &mut ScalarScoreVisitor, depth: usize, p: f64) {
+        v.accept_internal(depth, 4, &Cut::new(0, 0.5), &unit_bbox::<2>(), p, &[]);
+    }
+
+    fn leaf(v: &mut ScalarScoreVisitor, depth: usize, mass: u64, matches: bool) {
+        <ScalarScoreVisitor as Visitor<2>>::accept_leaf(v, depth, mass, 0, &[0.0, 0.0], matches);
+    }
+
+    fn score(v: ScalarScoreVisitor) -> f64 {
+        <ScalarScoreVisitor as Visitor<2>>::result(v).into()
+    }
+
     #[test]
     fn fresh_visitor_starts_at_zero() {
         let v = ScalarScoreVisitor::new(8);
         assert_eq!(v.accumulated(), 0.0);
+        assert_eq!(v.survival(), 1.0);
         assert_eq!(v.total_mass(), 8);
     }
 
     #[test]
-    fn accept_internal_accumulates_blend() {
+    fn an_internal_node_takes_its_share_and_passes_the_rest_down() {
         let mut v = ScalarScoreVisitor::new(8);
-        v.accept_internal(
-            1,
-            4,
-            &Cut::new(0, 0.5),
-            &unit_bbox::<2>(),
-            0.5,
-            &[0.25, 0.25],
-        );
-        // depth=1, mass=4, p=0.5 → blend = 0.5*(1/(1+log2 4)) + 0.5*(1+log2 4)
-        //                              = 0.5 * (1/3) + 0.5 * 3
-        //                              = 0.16667 + 1.5 = 1.66667
-        // damp(4, 8) = 1 / (1 + ln4/ln8) = 1 / (1 + 0.6667) = 0.6
-        let expected = (0.5 * (1.0 / 3.0) + 0.5 * 3.0) * (1.0 / (1.0 + 4f64.ln() / 8f64.ln()));
-        assert!((v.accumulated() - expected).abs() < 1e-9);
+        internal(&mut v, 1, 0.5);
+        // survival 1, p 0.5, unseen(1) = 1/2.
+        assert!((v.accumulated() - 0.25).abs() < 1e-12);
+        assert!((v.survival() - 0.5).abs() < 1e-12);
+        internal(&mut v, 2, 0.5);
+        // survival 0.5, p 0.5, unseen(2) = 1/3.
+        assert!((v.accumulated() - (0.25 + 0.25 / 3.0)).abs() < 1e-12);
+        assert!((v.survival() - 0.25).abs() < 1e-12);
     }
 
     #[test]
-    fn accept_leaf_adds_seen_contribution() {
+    fn a_leaf_holding_the_point_is_damped() {
         let mut v = ScalarScoreVisitor::new(8);
-        <ScalarScoreVisitor as Visitor<2>>::accept_leaf(&mut v, 3, 1, 7);
-        // depth=3, mass=1 → score_seen = 1/(3+log2 1) = 1/3
-        // damp(1, 8) = 1 / (1 + ln1/ln8) = 1 / (1 + 0) = 1
-        let expected = (1.0 / 3.0) * 1.0;
-        assert!((v.accumulated() - expected).abs() < 1e-12);
+        leaf(&mut v, 3, 1, true);
+        // seen(3, 1) = 1/(3 + log2 2) = 1/4, damp(1, 8) = 15/16.
+        assert!((v.accumulated() - 0.25 * 0.9375).abs() < 1e-12);
     }
 
     #[test]
-    fn result_normalises_by_log2_total() {
-        let mut v = ScalarScoreVisitor::new(4);
-        <ScalarScoreVisitor as Visitor<2>>::accept_leaf(&mut v, 2, 1, 0);
-        // accumulated = (1/(2+log2 1)) * damp(1,4) = 0.5 * 1 = 0.5
-        // normalizer(4) = log2 4 = 2
-        let score: f64 = <ScalarScoreVisitor as Visitor<2>>::result(v).into();
-        assert!((score - 0.25).abs() < 1e-12);
+    fn a_leaf_holding_another_point_scores_as_unseen() {
+        let mut v = ScalarScoreVisitor::new(8);
+        leaf(&mut v, 3, 1, false);
+        assert!((v.accumulated() - 0.25).abs() < 1e-12);
     }
 
     #[test]
-    fn result_with_total_mass_one_returns_zero() {
-        // Single-leaf tree: no anomaly signal.
-        let mut v = ScalarScoreVisitor::new(1);
-        <ScalarScoreVisitor as Visitor<2>>::accept_leaf(&mut v, 0, 1, 0);
-        let score: f64 = <ScalarScoreVisitor as Visitor<2>>::result(v).into();
-        assert_eq!(score, 0.0);
+    fn the_leaf_only_weighs_what_survived_the_ancestors() {
+        let mut v = ScalarScoreVisitor::new(8);
+        internal(&mut v, 0, 1.0);
+        leaf(&mut v, 1, 1, false);
+        // The root separated the point with certainty: unseen(0) = 1.
+        assert!((v.accumulated() - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn result_multiplies_by_the_balanced_height() {
+        let mut v = ScalarScoreVisitor::new(3);
+        leaf(&mut v, 1, 1, false);
+        // accumulated 1/2, normalizer(3) = log2 4 = 2.
+        assert!((score(v) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_point_isolated_at_the_root_scores_the_full_height() {
+        let mut v = ScalarScoreVisitor::new(255);
+        internal(&mut v, 0, 1.0);
+        leaf(&mut v, 1, 1, false);
+        assert!((score(v) - 8.0).abs() < 1e-12);
     }
 
     #[test]
     fn result_returns_non_negative() {
         let v = ScalarScoreVisitor::new(8);
-        let score: f64 = <ScalarScoreVisitor as Visitor<2>>::result(v).into();
-        assert!(score >= 0.0);
+        assert!(score(v) >= 0.0);
     }
 
     #[test]
     fn prob_cut_outside_range_is_clamped() {
         let mut v = ScalarScoreVisitor::new(8);
-        v.accept_internal(
-            1,
-            4,
-            &Cut::new(0, 0.5),
-            &unit_bbox::<2>(),
-            1.5, // out of [0, 1]
-            &[],
-        );
-        // p clamped to 1.0 → blend = 1.0 * score_unseen(1, 4) = 1 + 2 = 3
-        // damp(4, 8) = 0.6
-        let expected = 3.0 * (1.0 / (1.0 + 4f64.ln() / 8f64.ln()));
-        assert!((v.accumulated() - expected).abs() < 1e-9);
+        internal(&mut v, 1, 1.5);
+        assert!((v.accumulated() - 0.5).abs() < 1e-12);
+        assert_eq!(v.survival(), 0.0);
+        let mut w = ScalarScoreVisitor::new(8);
+        internal(&mut w, 1, -0.5);
+        assert_eq!(w.accumulated(), 0.0);
+        assert_eq!(w.survival(), 1.0);
     }
 
     #[test]
-    fn higher_prob_cut_yields_higher_contribution() {
+    fn higher_prob_cut_yields_higher_score() {
         let mut low = ScalarScoreVisitor::new(64);
         let mut high = ScalarScoreVisitor::new(64);
-        low.accept_internal(2, 16, &Cut::new(0, 0.5), &unit_bbox::<2>(), 0.0, &[]);
-        high.accept_internal(2, 16, &Cut::new(0, 0.5), &unit_bbox::<2>(), 1.0, &[]);
-        // p=0 → contribution = score_seen
-        // p=1 → contribution = score_unseen
-        // score_unseen(2, 16) = 2 + log2 16 = 6
-        // score_seen(2, 16)   = 1 / 6 ≈ 0.167
-        // High should accumulate more.
-        assert!(high.accumulated() > low.accumulated());
+        internal(&mut low, 2, 0.0);
+        internal(&mut high, 2, 1.0);
+        leaf(&mut low, 9, 1, true);
+        leaf(&mut high, 9, 1, true);
+        assert!(score(high) > score(low));
     }
 }

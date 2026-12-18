@@ -187,7 +187,10 @@ fn aws_score_equals_average_across_trees() {
         };
         let mass = tree.store().view(root).unwrap().mass();
         let visitor = ScalarScoreVisitor::new(mass);
-        let s: f64 = tree.traverse(&probe, visitor).unwrap().into();
+        let s: f64 = tree
+            .traverse(&probe, forest.point_store(), visitor)
+            .unwrap()
+            .into();
         total += s;
         count += 1;
     }

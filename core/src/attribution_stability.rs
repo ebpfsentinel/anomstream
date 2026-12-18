@@ -163,7 +163,7 @@ fn collect_per_tree<const D: usize>(
         };
         let mass = tree.store().view(root)?.mass();
         let visitor = AttributionVisitor::new(point, mass)?;
-        let di = tree.traverse(point, visitor)?;
+        let di = tree.traverse(point, forest.point_store(), visitor)?;
         out.push(di);
     }
     Ok(out)

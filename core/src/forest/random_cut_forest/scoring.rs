@@ -90,7 +90,7 @@ impl<const D: usize> RandomCutForest<D> {
             };
             let mass = tree.store().view(root)?.mass();
             let visitor = ScalarScoreVisitor::new(mass);
-            let x: f64 = tree.traverse(probe, visitor)?.into();
+            let x: f64 = tree.traverse(probe, &self.point_store, visitor)?.into();
 
             n = n.saturating_add(1);
             #[allow(clippy::cast_precision_loss)]
@@ -142,6 +142,12 @@ impl<const D: usize> RandomCutForest<D> {
 
     /// Score `point` as an anomaly. Higher = more anomalous.
     ///
+    /// The score is the expected inverse depth at which a random cut
+    /// isolates the point, averaged over the trees and multiplied by
+    /// `log2(sample + 1)`, as the AWS reference implementation
+    /// computes it: a point the forest finds ordinary scores at or below
+    /// `1`, a point isolated at the root scores `log2(sample + 1)`.
+    ///
     /// # Errors
     ///
     /// - [`RcfError::NaNValue`] when `point` contains a non-finite component.
@@ -158,13 +164,13 @@ impl<const D: usize> RandomCutForest<D> {
             .as_deref()
             .filter(|_| fan_out_pays(self.trees.len(), D))
         {
-            p.install(|| score_aggregate(&self.trees, point))?
+            p.install(|| score_aggregate(&self.trees, &self.point_store, point))?
         } else {
-            score_aggregate(&self.trees, point)?
+            score_aggregate(&self.trees, &self.point_store, point)?
         };
 
         #[cfg(not(feature = "parallel"))]
-        let (total, count) = score_aggregate(&self.trees, point)?;
+        let (total, count) = score_aggregate(&self.trees, &self.point_store, point)?;
 
         if count == 0 {
             return Err(RcfError::EmptyForest);
@@ -250,7 +256,7 @@ impl<const D: usize> RandomCutForest<D> {
             };
             let mass = tree.store().view(root)?.mass();
             let visitor = ScalarScoreVisitor::new(mass);
-            let s = tree.traverse(probe, visitor)?;
+            let s = tree.traverse(probe, &self.point_store, visitor)?;
             samples.push(f64::from(s));
         }
         Ok(())
@@ -601,7 +607,7 @@ impl<const D: usize> RandomCutForest<D> {
             };
             let mass = tree.store().view(root)?.mass();
             let visitor = ScalarScoreVisitor::new(mass);
-            let s = tree.traverse(probe, visitor)?;
+            let s = tree.traverse(probe, &self.point_store, visitor)?;
             samples.push(f64::from(s));
         }
         if samples.is_empty() {
@@ -654,13 +660,14 @@ impl<const D: usize> RandomCutForest<D> {
             .as_deref()
             .filter(|_| fan_out_pays(self.trees.len(), D))
         {
-            p.install(|| attribution_aggregate::<D>(&self.trees, point))?
+            p.install(|| attribution_aggregate::<D>(&self.trees, &self.point_store, point))?
         } else {
-            attribution_aggregate::<D>(&self.trees, point)?
+            attribution_aggregate::<D>(&self.trees, &self.point_store, point)?
         };
 
         #[cfg(not(feature = "parallel"))]
-        let (mut accumulator, count) = attribution_aggregate::<D>(&self.trees, point)?;
+        let (mut accumulator, count) =
+            attribution_aggregate::<D>(&self.trees, &self.point_store, point)?;
 
         if count == 0 {
             return Err(RcfError::EmptyForest);
@@ -700,13 +707,14 @@ impl<const D: usize> RandomCutForest<D> {
             .as_deref()
             .filter(|_| fan_out_pays(self.trees.len(), D))
         {
-            p.install(|| score_attribution_aggregate::<D>(&self.trees, point))?
+            p.install(|| score_attribution_aggregate::<D>(&self.trees, &self.point_store, point))?
         } else {
-            score_attribution_aggregate::<D>(&self.trees, point)?
+            score_attribution_aggregate::<D>(&self.trees, &self.point_store, point)?
         };
 
         #[cfg(not(feature = "parallel"))]
-        let (total, mut accumulator, count) = score_attribution_aggregate::<D>(&self.trees, point)?;
+        let (total, mut accumulator, count) =
+            score_attribution_aggregate::<D>(&self.trees, &self.point_store, point)?;
 
         if count == 0 {
             return Err(RcfError::EmptyForest);

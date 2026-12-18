@@ -10,6 +10,7 @@ use crate::domain::DiVector;
 #[cfg(feature = "parallel")]
 use crate::error::RcfError;
 use crate::error::RcfResult;
+use crate::forest::point_store::PointStore;
 #[cfg(feature = "std")]
 use crate::tree::RandomCutTree;
 use crate::visitor::{AttributionVisitor, ScalarScoreVisitor, ScoreAttributionVisitor};
@@ -217,6 +218,7 @@ pub(super) fn walk_codisp<const D: usize>(
 /// [`fan_out_pays`]; serial fold on the calling thread otherwise.
 pub(super) fn score_aggregate<const D: usize>(
     trees: &[TreeSlot<D>],
+    points: &PointStore<D>,
     point: &[f64; D],
 ) -> RcfResult<(f64, usize)> {
     #[cfg(feature = "parallel")]
@@ -230,7 +232,7 @@ pub(super) fn score_aggregate<const D: usize>(
                 };
                 let mass = tree.store().view(root)?.mass();
                 let visitor = ScalarScoreVisitor::new(mass);
-                let s = tree.traverse(point, visitor)?;
+                let s = tree.traverse(point, points, visitor)?;
                 Ok(Some(f64::from(s)))
             })
             .try_fold(
@@ -257,7 +259,7 @@ pub(super) fn score_aggregate<const D: usize>(
         };
         let mass = tree.store().view(root)?.mass();
         let visitor = ScalarScoreVisitor::new(mass);
-        let s = tree.traverse(point, visitor)?;
+        let s = tree.traverse(point, points, visitor)?;
         total += f64::from(s);
         count += 1;
     }
@@ -270,6 +272,7 @@ pub(super) fn score_aggregate<const D: usize>(
 /// otherwise.
 pub(super) fn attribution_aggregate<const D: usize>(
     trees: &[TreeSlot<D>],
+    points: &PointStore<D>,
     point: &[f64; D],
 ) -> RcfResult<(DiVector, usize)> {
     #[cfg(feature = "parallel")]
@@ -283,7 +286,7 @@ pub(super) fn attribution_aggregate<const D: usize>(
                 };
                 let mass = tree.store().view(root)?.mass();
                 let visitor = AttributionVisitor::new(point, mass)?;
-                Ok(Some(tree.traverse(point, visitor)?))
+                Ok(Some(tree.traverse(point, points, visitor)?))
             })
             .try_fold(
                 || (DiVector::zeros(D), 0_usize),
@@ -313,7 +316,7 @@ pub(super) fn attribution_aggregate<const D: usize>(
         };
         let mass = tree.store().view(root)?.mass();
         let visitor = AttributionVisitor::new(point, mass)?;
-        let di = tree.traverse(point, visitor)?;
+        let di = tree.traverse(point, points, visitor)?;
         accumulator.accumulate(&di)?;
         count += 1;
     }
@@ -327,6 +330,7 @@ pub(super) fn attribution_aggregate<const D: usize>(
 /// otherwise.
 pub(super) fn score_attribution_aggregate<const D: usize>(
     trees: &[TreeSlot<D>],
+    points: &PointStore<D>,
     point: &[f64; D],
 ) -> RcfResult<(f64, DiVector, usize)> {
     #[cfg(feature = "parallel")]
@@ -340,7 +344,7 @@ pub(super) fn score_attribution_aggregate<const D: usize>(
                 };
                 let mass = tree.store().view(root)?.mass();
                 let visitor = ScoreAttributionVisitor::new(point, mass)?;
-                let (s, di) = tree.traverse(point, visitor)?;
+                let (s, di) = tree.traverse(point, points, visitor)?;
                 Ok(Some((f64::from(s), di)))
             })
             .try_fold(
@@ -371,7 +375,7 @@ pub(super) fn score_attribution_aggregate<const D: usize>(
         };
         let mass = tree.store().view(root)?.mass();
         let visitor = ScoreAttributionVisitor::new(point, mass)?;
-        let (s, di) = tree.traverse(point, visitor)?;
+        let (s, di) = tree.traverse(point, points, visitor)?;
         total += f64::from(s);
         accumulator.accumulate(&di)?;
         count += 1;

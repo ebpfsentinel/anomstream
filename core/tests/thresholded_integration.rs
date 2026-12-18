@@ -146,9 +146,11 @@ fn threshold_adapts_to_shifted_distribution() {
     }
     let threshold_phase1 = d.current_threshold();
 
-    // Phase 2: distribution shifts - now a wider cluster with more
-    // variance. Some points will fire initially but the threshold
-    // should climb to accommodate the new baseline.
+    // Phase 2: the distribution shifts to a cluster fifty times
+    // wider. The first points fire, then the reservoir absorbs the
+    // new cluster. The score is scale-free, so the baseline the
+    // threshold tracks comes back to where it was instead of staying
+    // inflated by the burst.
     let mut fires_phase2 = 0_u32;
     for _ in 0..1024 {
         let p = [
@@ -165,8 +167,8 @@ fn threshold_adapts_to_shifted_distribution() {
     let threshold_phase2 = d.current_threshold();
 
     assert!(
-        threshold_phase2 > threshold_phase1,
-        "threshold did not rise: before={threshold_phase1} after={threshold_phase2}"
+        (threshold_phase2 - threshold_phase1).abs() < 0.2 * threshold_phase1,
+        "threshold did not settle back: before={threshold_phase1} after={threshold_phase2}"
     );
     // After the drift has been absorbed, the tail of phase 2 should
     // fire much less often than the head. Not worth pinning a tight

@@ -729,7 +729,12 @@ impl<const D: usize> RandomCutTree<D> {
     /// - [`RcfError::EmptyForest`] when the tree is empty.
     /// - [`RcfError::DimensionMismatch`] when `point.len() != self.dimension()`.
     /// - [`RcfError::NaNValue`] when `point` contains a non-finite component.
-    pub fn traverse<V: Visitor<D>>(&self, point: &[f64], mut visitor: V) -> RcfResult<V::Output> {
+    pub fn traverse<V: Visitor<D>, P: PointAccessor<D> + ?Sized>(
+        &self,
+        point: &[f64],
+        points: &P,
+        mut visitor: V,
+    ) -> RcfResult<V::Output> {
         ensure_dim(point, D)?;
         ensure_finite(point)?;
         let Some(root) = self.root else {
@@ -740,7 +745,12 @@ impl<const D: usize> RandomCutTree<D> {
         loop {
             match self.store.view(node)? {
                 NodeView::Leaf(l) => {
-                    visitor.accept_leaf(depth, l.mass, l.point_idx);
+                    let held = points.point(l.point_idx).ok_or(RcfError::OutOfBounds {
+                        index: l.point_idx,
+                        len: 0,
+                    })?;
+                    let matches = held.as_slice() == point;
+                    visitor.accept_leaf(depth, l.mass, l.point_idx, held, matches);
                     break;
                 }
                 NodeView::Internal(i) => {
@@ -995,7 +1005,14 @@ mod tests {
         ) {
             self.depths.push(depth);
         }
-        fn accept_leaf(&mut self, depth: usize, _mass: u64, point_idx: usize) {
+        fn accept_leaf(
+            &mut self,
+            depth: usize,
+            _mass: u64,
+            point_idx: usize,
+            _leaf_point: &[f64; D],
+            _matches: bool,
+        ) {
             self.depths.push(depth);
             self.leaf_idx = Some(point_idx);
         }
@@ -1233,7 +1250,8 @@ mod tests {
         let t = RandomCutTree::<2>::new(4).unwrap();
         let v = PathRecorder::new();
         assert!(matches!(
-            t.traverse(&[1.0, 2.0], v).unwrap_err(),
+            t.traverse(&[1.0, 2.0], &Vec::<[f64; 2]>::new(), v)
+                .unwrap_err(),
             RcfError::EmptyForest
         ));
     }
@@ -1246,7 +1264,7 @@ mod tests {
         let mut rng = fresh_rng(0);
         t.add(0, &p, &points, &mut rng).unwrap();
         let v = PathRecorder::new();
-        let (depths, leaf_idx) = t.traverse(&p, v).unwrap();
+        let (depths, leaf_idx) = t.traverse(&p, &points, v).unwrap();
         assert_eq!(depths, vec![0]);
         assert_eq!(leaf_idx, Some(0));
     }
@@ -1261,7 +1279,7 @@ mod tests {
         t.add(0, &p0, &points, &mut rng).unwrap();
         t.add(1, &p1, &points, &mut rng).unwrap();
         let v = PathRecorder::new();
-        let (depths, leaf_idx) = t.traverse(&p1, v).unwrap();
+        let (depths, leaf_idx) = t.traverse(&p1, &points, v).unwrap();
         assert!(depths.array_windows::<2>().all(|[a, b]| a < b));
         assert!(leaf_idx == Some(0) || leaf_idx == Some(1));
     }
@@ -1274,11 +1292,12 @@ mod tests {
         let mut rng = fresh_rng(0);
         t.add(0, &p, &points, &mut rng).unwrap();
         assert!(matches!(
-            t.traverse(&[1.0], PathRecorder::new()).unwrap_err(),
+            t.traverse(&[1.0], &points, PathRecorder::new())
+                .unwrap_err(),
             RcfError::DimensionMismatch { .. }
         ));
         assert!(matches!(
-            t.traverse(&[f64::NAN, 0.0], PathRecorder::new())
+            t.traverse(&[f64::NAN, 0.0], &points, PathRecorder::new())
                 .unwrap_err(),
             RcfError::NaNValue
         ));
