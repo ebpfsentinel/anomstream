@@ -1349,7 +1349,7 @@ Types: `UpdateSampler`, `UpdateProducer<D>`, `UpdateConsumer<D>`,
 `update_channel`, `update_channel_with_sink`,
 `try_update_channel`, `try_update_channel_with_sink`.
 
-Source: `hotpath/src/lib.rs`.
+Source: `hotpath/src/sampler.rs`, `hotpath/src/channel.rs`.
 
 ### `PrefixRateCap` - per-prefix admission rate cap
 
