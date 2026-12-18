@@ -108,6 +108,12 @@ would time cross-crate call boundaries the shipped binary does not have.
 
 `(trees=100, sample=256, D=16)` unless noted.
 
+The `forest_score` timings in this section, and the rows that include
+a score (fused score and attribution, `update + score`, early
+termination, thresholded), were taken before `score()` moved to the
+expected inverse depth and have not been taken again on the reference
+machine, so they are not current figures.
+
 ### Single-probe ops
 
 `--sample-size 50 --warm-up-time 3 --measurement-time 8`:
@@ -681,7 +687,7 @@ run, the 5-seed row is the mean the ratios below are computed from.
 - **Scores (fast path)**: sklearn edges `score()` by 8 % (~3σ); rrcf
   trails ~25 %, AWS Java ~14×.
 - **Scores (codisp)**: mutating per probe, ~8 k/s, ~25× slower than
-  `score()`; matches AWS Java / rrcf semantics - SOC triage, not hot path.
+  `score()`; matches the rrcf semantic - SOC triage, not hot path.
 - **AUC**: identical within precision (0.992 rrcf, 1.000 others).
 
 Ratios are portable; absolutes move with thermal state. This table
