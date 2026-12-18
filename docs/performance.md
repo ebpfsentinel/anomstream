@@ -688,8 +688,10 @@ NAB and TSB-AD-M tables above are current.
 ### Reproduce
 
 ```bash
-# Synthetic baseline sweep
-scripts/synthetic/variance_sweep.sh /tmp/aws-rcf/randomcutforest-core-4.4.0.jar
+# Every path below is relative to core/
+cd core
+
+# Synthetic baselines: the commands are in scripts/synthetic/README.md
 
 # NAB
 git clone --depth 1 https://github.com/numenta/NAB.git /opt/nab
