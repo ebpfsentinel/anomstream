@@ -46,7 +46,7 @@ java -cp "scripts/nab:$JAR" RcfBenchNab /opt/nab
 ## Scoring protocol
 
 - **Feature engineering**: 32-lag temporal embedding
-  (`[v_{t-31}, … v_t]`) → `D = 32`. Longer context absorbs NAB's
+  (`[v_{t-31}, … v_t]`), so `D = 32`. Longer context absorbs NAB's
   wide contextual-shift anomalies. RCF on raw scalars loses most
   of its value; lag features give the tree cuts meaningful axes.
 - **Per-dim z-score** against the warm-phase mean / stddev -

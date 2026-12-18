@@ -19,13 +19,13 @@ so their SemVer can evolve at their own cadence:
 | Score-level drift and regime change                                                                               | `anomstream-core`        |
 | Streaming stats and sketches                                                                                      | `anomstream-core`        |
 | Forest scoring operations                                                                                         | `anomstream-core`        |
-| Explanation and triage → `SeverityBands`, `DiVector`, `AttributionStability`, `ForensicBaseline`, `FeatureGroups` | `anomstream-core`        |
-| Explanation and triage → `SageEstimator`, `PlattCalibrator`                                                       | **`anomstream-triage`**  |
-| SOC and ops → `AlertClusterer`, `LshAlertClusterer`, `FeedbackStore`, `AlertRecord`                               | **`anomstream-triage`**  |
+| Explanation and triage: `SeverityBands`, `DiVector`, `AttributionStability`, `ForensicBaseline`, `FeatureGroups`  | `anomstream-core`        |
+| Explanation and triage: `SageEstimator`, `PlattCalibrator`                                                        | **`anomstream-triage`**  |
+| SOC and ops: `AlertClusterer`, `LshAlertClusterer`, `FeedbackStore`, `AlertRecord`                                | **`anomstream-triage`**  |
 | Training and retention                                                                                            | `anomstream-core`        |
 | Persistence                                                                                                       | `anomstream-core`        |
-| Observability → `MetricsSink` + metric names table                                                                | `anomstream-core`        |
-| Hot-path integration (eBPF ingress) → `UpdateSampler`, `PrefixRateCap`, `update_channel`                          | **`anomstream-hotpath`** |
+| Observability: `MetricsSink` + metric names table                                                                 | `anomstream-core`        |
+| Hot-path integration (eBPF ingress): `UpdateSampler`, `PrefixRateCap`, `update_channel`                           | **`anomstream-hotpath`** |
 | Security and hardening                                                                                            | `anomstream-core`        |
 | Multi-tenancy                                                                                                     | `anomstream-core`        |
 | Quality                                                                                                           | `anomstream-core`        |
@@ -287,14 +287,14 @@ the mean in the same tick and the alert is missed.
 EWMA recurrence:
 
 ```text
-mean_t     ← α·x_t + (1 − α)·mean_{t−1}
-variance_t ← α·(x_t − mean_{t−1})² + (1 − α)·variance_{t−1}
+mean_t     = α·x_t + (1 − α)·mean_{t−1}
+variance_t = α·(x_t − mean_{t−1})² + (1 − α)·variance_{t−1}
 ```
 
 First observation seeds `mean_0 = x_0`, `variance_0 = 0`.
 
 API: `new(PerFeatureEwmaConfig { alpha, warmup_samples })` +
-`observe(&[f64; D]) → Option<PerFeatureEwmaResult<D>>` +
+`observe(&[f64; D]) -> Option<PerFeatureEwmaResult<D>>` +
 `is_warmed_up()` + `reset()` + `accumulators()` read-only
 snapshot.
 
@@ -317,8 +317,8 @@ DDoS, gradual leak).
 CUSUM recurrence (per dim):
 
 ```text
-S+ ← max(0, S+ + (x − μ₀ − k))
-S− ← max(0, S− − (x − μ₀ + k))
+S+ = max(0, S+ + (x − μ₀ − k))
+S− = max(0, S− − (x − μ₀ + k))
 alert when S+ > h  (increase)  or  S− > h  (decrease)
 ```
 
@@ -327,7 +327,7 @@ threshold (typical `4·σ`), `μ₀` is the reference mean (auto-
 learned on the first observation unless overridden via
 `set_reference(&[f64; D])`).
 
-API: `observe(&[f64; D]) → PerFeatureCusumResult<D>` (always
+API: `observe(&[f64; D]) -> PerFeatureCusumResult<D>` (always
 returns - no warmup gate, just empty alerts until trip) +
 `active_drifts()` (count of dims in drift) + `reset()`.
 
@@ -418,7 +418,7 @@ non-stationary streams.
 
 Composition: run one `PotDetector` per feature dim, collect
 per-dim p-values, pipe through `fisher_combine`. Joint p below
-`1e-3` → anomaly. Orthogonal to RCF - the SPOT bank catches
+`1e-3` means anomaly. Orthogonal to RCF - the SPOT bank catches
 per-dim marginal drift that isolation depth misses on
 heterogeneously-distributed multivariate features.
 
@@ -433,7 +433,7 @@ single-dim and all-dim outlier probes, joint p-value reported).
 
 `fisher_combine(&[p_values]) -> f64` combines K independent
 p-values into a joint anomaly score via Fisher 1932:
-`T = −2 Σ ln(p_i) ~ χ²(2K)` → survival returned. Uses the
+`T = −2 Σ ln(p_i) ~ χ²(2K)`, survival returned. Uses the
 closed-form `χ²` survival for even dof.
 
 Types: `fisher_combine`, `chi_squared_survival_even`.
@@ -544,8 +544,8 @@ false-positive rate `p` - via the optimal formulas
 design load the filter meets its `p` budget; zero false negatives
 hold unconditionally.
 
-Typical IOC-lookup sizing at `p = 0.01`: 10 K entries → ≈ 12 KiB
-and 7 hashes, 100 K → ≈ 120 KiB and 7 hashes, 1 M → ≈ 1.2 MiB
+Typical IOC-lookup sizing at `p = 0.01`: 10 K entries take ≈ 12 KiB
+and 7 hashes, 100 K take ≈ 120 KiB and 7 hashes, 1 M take ≈ 1.2 MiB
 and 7 hashes. The `k = 7` pattern is characteristic of `p = 0.01`
 and fixed across feed sizes.
 
@@ -596,7 +596,7 @@ Gated behind `std` because the row hashes rely on
 
 API: `new(width, depth)` + `increment(&[u8], u64)` (saturating)
 
-- `estimate(&[u8]) → u64` + `total()` + `reset()` +
+- `estimate(&[u8]) -> u64` + `total()` + `reset()` +
   `memory_bytes()` + `width()` / `depth()` accessors.
 
 Types: `CountMinSketch`.
@@ -618,8 +618,8 @@ bias correction, plus small-range linear counting when many
 registers are still empty.
 
 Memory is `m` bytes (one `u8` per register); typical `p=12`
-gives 4 KiB + ≈1.625 % standard error, `p=14` → 16 KiB + 0.81 %,
-`p=16` → 64 KiB + 0.40 %.
+gives 4 KiB + ≈1.625 % standard error, `p=14` gives 16 KiB + 0.81 %,
+`p=16` gives 64 KiB + 0.40 %.
 
 Gated behind `std` (uses `std::hash::DefaultHasher` - SipHash).
 
@@ -649,10 +649,10 @@ Source: `core/src/hyperloglog.rs`.
 Bounded table of at most `K` `(key, estimate, error)` entries.
 On each observation:
 
-1. Key already tracked → increment its `estimate`.
-2. Key new, table below capacity → insert with `estimate = 1`,
+1. Key already tracked: increment its `estimate`.
+2. Key new, table below capacity: insert with `estimate = 1`,
    `error = 0`.
-3. Key new, table full → evict the current minimum entry `m`,
+3. Key new, table full: evict the current minimum entry `m`,
    insert the new key with `estimate = m.estimate + 1` and
    `error = m.estimate`.
 
@@ -702,7 +702,7 @@ samples is.
 
 API: `identity(strategy)` (const fn) +
 `fit(strategy, &[[f64; D]])` (two-pass: mean/min/max pass then
-variance pass) + `transform(&[f64; D]) → [f64; D]`. Fields
+variance pass) + `transform(&[f64; D]) -> [f64; D]`. Fields
 `pub strategy` + `pub params: [NormParams; D]` so callers can
 hand-tune individual dims after a fit.
 
@@ -745,7 +745,7 @@ dispersion (`stddev`, `stderr`, `trees_evaluated`). SOC threshold
 tuning benefits from knowing how tightly the ensemble agrees: a
 `2.1 ± 0.05` verdict is qualitatively different from `2.1 ± 0.8`.
 Call `ci95()` for the 95 % Gaussian CI, `ci(z)` for any custom
-factor (99 % → `2.576`, 90 % → `1.645`). Always walks every tree;
+factor (99 % is `2.576`, 90 % is `1.645`). Always walks every tree;
 use `score_early_term` when tail latency matters instead.
 
 Types: `ScoreWithConfidence`, `DEFAULT_CI_Z_FACTOR` (`1.96`).
@@ -755,7 +755,7 @@ Source: `core/src/score_ci.rs`.
 ### Probe-based codisp scoring
 
 `RandomCutForest::score_codisp(&point)` inserts the probe, walks
-leaf → root in every tree accumulating
+leaf to root in every tree accumulating
 `max(sibling.mass / subtree.mass)` per level, then deletes the
 probe. Matches the rrcf `codisp` semantic - captures
 contextual displacement better than pure isolation depth on
@@ -768,10 +768,10 @@ and 0.768 on TSB-AD-M (`score()`: 0.716, AWS Java 0.753).
 `score_codisp_many(&[points])` - batched variant with per-tree
 shared-walk cache + rayon across trees. Pre-inserts every probe,
 walks once per unique leaf, bulk-deletes. Saturates the
-reservoir past batch ≥ sample_size → `EmptyForest`.
+reservoir past batch ≥ sample_size and returns `EmptyForest`.
 
 `score_codisp_stateless(&point)` / `score_codisp_stateless_many`
-give a **drift-free** codisp estimate via root → leaf descent along
+give a **drift-free** codisp estimate via root-to-leaf descent along
 stored cuts, `max(sibling_mass / subtree_mass)` per depth, zero
 reservoir mutation. Takes `&self`, parallel across trees, preserves
 the frozen baseline exactly. Aggregate AUC 0.763 on NAB, 0.749 on
@@ -936,7 +936,7 @@ alerts via `sev >= Severity::High`. Methods on both
 `AnomalyScore::severity(&bands)` (bare forest) and
 `AnomalyGrade::severity(&bands)` (TRCF). `SeverityBands::new`
 validates `0 ≤ low < medium < high < critical`;
-`SeverityBands::classify(score)` maps non-finite → `Normal`
+`SeverityBands::classify(score)` maps non-finite to `Normal`
 (NaN-safe).
 
 Types: `Severity`, `SeverityBands`.
@@ -1062,8 +1062,8 @@ Types: `FeedbackStore<D>`, `FeedbackLabel`,
 Source: `triage/src/feedback.rs`.
 
 Example: `triage/examples/feedback_adjust.rs` (baseline forest + benign
-label on an outlier probe, adjusted score drops from 2.23 → 1.23
-on the exact probe and from 2.35 → 1.36 on a nearby one).
+label on an outlier probe, adjusted score drops from 2.23 to 1.23
+on the exact probe and from 2.35 to 1.36 on a nearby one).
 
 ### `AlertRecord<K, D>` - audit trail (NIS2 / SOC2)
 
@@ -1274,7 +1274,7 @@ Canonical metric names (`metrics::names::*`):
 | counter   | `rcf_hot_path_queue_dropped_total`    | `UpdateProducer::try_enqueue` dropped on full          |
 | counter   | `rcf_hot_path_prefix_admitted_total`  | `PrefixRateCap::check_and_record` admitted             |
 | counter   | `rcf_hot_path_prefix_capped_total`    | `PrefixRateCap::check_and_record` capped               |
-| counter   | `rcf_drift_aware_swaps_total`         | `DriftAwareForest` shadow → primary swap               |
+| counter   | `rcf_drift_aware_swaps_total`         | `DriftAwareForest` shadow to primary swap               |
 | counter   | `rcf_drift_aware_on_drift_total`      | `DriftAwareForest::on_drift` actually spawned a shadow |
 | gauge     | `rcf_drift_aware_shadow_active`       | 1.0 while shadow warming, 0.0 otherwise                |
 | counter   | `rcf_adwin_observed_total`            | `AdwinDetector::update` folded a finite value          |
@@ -1494,7 +1494,7 @@ test.
   `cargo audit`, `cargo deny`, `cargo machete`, CycloneDX SBOM.
 - Publication happens in the release repository, which re-runs the
   gates on the stamped tree, publishes
-  `core → triage → hotpath → anomstream` and attests the `.crate`
+  `core`, `triage`, `hotpath`, `anomstream` and attests the `.crate`
   files.
 
 ## Multi-tenancy
@@ -1581,8 +1581,8 @@ encodings.
 Types: `TsbAdMDataset`.
 
 Source: `core/src/tsb_ad_m.rs`. Paired example:
-`core/examples/tsb_ad_m_eval.rs` (loads one CSV → `DynamicForest<128>`
-50/50 split → prints VUS-PR).
+`core/examples/tsb_ad_m_eval.rs` (loads one CSV, `DynamicForest<128>`,
+50/50 split, prints VUS-PR).
 
 ### Property-based fuzz suite
 

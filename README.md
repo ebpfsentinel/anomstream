@@ -179,17 +179,17 @@ The RCF hyperparameter bounds follow AWS and are enforced at build time: [docs/c
 
 | Cargo feature     | Default | Role                                                                                                                                             |
 | ----------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `core`            | ✅      | Re-export of `anomstream-core` (bare forest + primitives)                                                                                        |
-| `std`             | ✅      | Standard library support (unlocks the full module surface)                                                                                       |
-| `triage`          | ❌      | Re-export of `anomstream-triage` (Platt, SAGE, LSH, feedback, audit)                                                                             |
-| `hotpath`         | ❌      | Re-export of `anomstream-hotpath` (sampler, rate cap, MPSC channel)                                                                              |
-| `parallel`        | ❌      | Per-tree / batch parallelism via `rayon` (implies `std`)                                                                                         |
-| `serde`           | ❌      | State serialisation                                                                                                                              |
-| `postcard`        | ❌      | Compact binary persistence (implies `serde`)                                                                                                     |
-| `serde_json`      | ❌      | JSON persistence (implies `serde`)                                                                                                               |
-| `packed-cut`      | ❌      | Narrows `Cut` to `{u8 dim, f32 value}` (8 B instead of 16 B); caps the dimension at 256, snapshots wire-incompatible with default builds         |
-| `audit-integrity` | ❌      | HMAC-SHA256-chained tamper-evident `AuditChain` and `PayloadChain` (pulls `hmac` + `sha2` + `subtle`; implies `triage + std + serde + postcard`) |
-| `full`            | ❌      | Convenience alias for `core + triage + hotpath + std + parallel + serde + postcard + serde_json + audit-integrity`                               |
+| `core`            | yes     | Re-export of `anomstream-core` (bare forest + primitives)                                                                                        |
+| `std`             | yes     | Standard library support (unlocks the full module surface)                                                                                       |
+| `triage`          | no      | Re-export of `anomstream-triage` (Platt, SAGE, LSH, feedback, audit)                                                                             |
+| `hotpath`         | no      | Re-export of `anomstream-hotpath` (sampler, rate cap, MPSC channel)                                                                              |
+| `parallel`        | no      | Per-tree / batch parallelism via `rayon` (implies `std`)                                                                                         |
+| `serde`           | no      | State serialisation                                                                                                                              |
+| `postcard`        | no      | Compact binary persistence (implies `serde`)                                                                                                     |
+| `serde_json`      | no      | JSON persistence (implies `serde`)                                                                                                               |
+| `packed-cut`      | no      | Narrows `Cut` to `{u8 dim, f32 value}` (8 B instead of 16 B); caps the dimension at 256, snapshots wire-incompatible with default builds         |
+| `audit-integrity` | no      | HMAC-SHA256-chained tamper-evident `AuditChain` and `PayloadChain` (pulls `hmac` + `sha2` + `subtle`; implies `triage + std + serde + postcard`) |
+| `full`            | no      | Convenience alias for `core + triage + hotpath + std + parallel + serde + postcard + serde_json + audit-integrity`                               |
 
 The member crates ship `default = []`; enable `std`, `serde` and the rest explicitly when depending on them directly.
 

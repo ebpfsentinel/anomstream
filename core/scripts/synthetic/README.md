@@ -97,7 +97,7 @@ order-of-magnitude" only.
 ## Why the Python runners are single-process
 
 - **`rrcf`** - `codisp` scoring mutates the tree on every probe
-  (`insert_point(index=-1)` → `codisp(-1)` → `forget_point(-1)`),
+  (`insert_point(index=-1)`, `codisp(-1)`, `forget_point(-1)`),
   so threads collide on the shared `-1` slot and trip
   `AssertionError: index in leaves`. Multiprocessing fails at
   pickle time - tree objects hold module references that

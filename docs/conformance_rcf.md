@@ -43,16 +43,16 @@ Extensions beyond the AWS signature:
   `expected / stddev / delta / zscore`.
 - `score_early_term` - sequential early-termination scoring on
   converged per-tree means, cuts latency on easy points.
-- `score_codisp` - probe-based codisp walk (insert → walk leaf
-  → root accumulating `max(sibling.mass / subtree.mass)` per
-  level → delete). Matches the rrcf scoring semantic;
+- `score_codisp` - probe-based codisp walk (insert, walk leaf
+  to root accumulating `max(sibling.mass / subtree.mass)` per
+  level, delete). Matches the rrcf scoring semantic;
   ~25× slower than `score()`. Aggregate AUC 0.776 on NAB
   `realKnownCause` (`score()`: 0.823) and 0.768 on TSB-AD-M
   (`score()`: 0.716). Mutates the reservoir per probe,
   so the baseline drifts on long streams; see
   `score_codisp_stateless`.
 - `score_codisp_stateless` - non-mutating codisp estimate via
-  root → leaf descent along stored cuts,
+  root-to-leaf descent along stored cuts,
   `max(sibling_mass / subtree_mass)` per depth. Takes `&self`, rayon-parallel across
   trees, preserves the frozen-baseline promise exactly (zero
   reservoir churn). Aggregate AUC 0.763 on NAB, 0.749 on
