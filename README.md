@@ -218,13 +218,13 @@ cargo add anomstream --no-default-features --features core
 cargo add anomstream --no-default-features --features core,serde
 ```
 
-CI and the publish gate check `anomstream-core` and `anomstream-triage` with `--no-default-features`, with and without `serde`, crate by crate (`.github/actions/no-std-gate`).
+CI and the publish gate check `anomstream-core` and `anomstream-triage` with `--no-default-features`, with and without `serde` and the `postcard` and `serde_json` encoders, crate by crate (`.github/actions/no-std-gate`).
 
 ## Performance
 
 On the reference laptop (Intel Core i7-1370P), a forest of 100 trees over 16 features:
 
-- scores a point in **22 µs** and learns one in **26 µs**, on a single probe;
+- learns a point in **26 µs** and scores one in **22 µs**, on a single probe; the scoring time was taken before `score()` moved to its current formula and has not been taken again on that machine;
 - with `score()`, reaches a weighted ROC-AUC of **0.823** on NAB `realKnownCause`, against 0.757 for the AWS Java implementation and 0.748 for rrcf;
 - with `score_codisp`, the scoring rrcf uses, reaches **0.768** on the 192 TSB-AD-M series it covers, against 0.753 for the AWS Java implementation; `score()` reaches 0.716 there.
 
