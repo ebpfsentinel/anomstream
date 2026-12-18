@@ -18,12 +18,12 @@
 //!
 //! This module ships two orthogonal building blocks:
 //!
-//! - [`UpdateSampler`] - stride or per-flow-hash decision
+//! - `UpdateSampler` - stride or per-flow-hash decision
 //!   "does this packet contribute to the reservoir?" - discards the
 //!   rest before any RCF work. Per-flow sampling keeps the baseline
 //!   shape (every flow has *some* representation) while cutting the
 //!   update rate by the sampling ratio.
-//! - [`update_channel`] - bounded MPSC channel carrying `[f64; D]` points
+//! - `update_channel` - bounded MPSC channel carrying `[f64; D]` points
 //!   from classifier threads to a **single dedicated updater
 //!   thread**. The classifier thread `try_enqueue`s non-blockingly
 //!   and scores against the *previous* forest snapshot; the updater
@@ -36,9 +36,9 @@
 //!
 //! # Counter semantics
 //!
-//! All lifetime counters ([`UpdateSampler::accepted_total`],
+//! All lifetime counters (`UpdateSampler::accepted_total`,
 //! `rejected_total`, `UpdateProducer::enqueued`, `dropped_total`,
-//! [`PrefixRateCap::admitted_total`], `capped_total`) are striped:
+//! `PrefixRateCap::admitted_total`, `capped_total`) are striped:
 //! each thread does `AtomicU64::fetch_add(1, Relaxed)` on a cache
 //! line of its own among sixteen, and a read sums the stripes, so
 //! the totals are exact while threads stop contending for one line.
