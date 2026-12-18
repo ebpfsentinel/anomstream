@@ -51,7 +51,6 @@
 
 use alloc::collections::BinaryHeap;
 use alloc::format;
-use alloc::vec::Vec;
 use core::cmp::Ordering;
 
 #[cfg(not(feature = "std"))]
@@ -326,11 +325,10 @@ impl ReservoirSampler {
     /// entry and the heap invariant. Returns `true` when a matching
     /// entry was present and evicted, `false` otherwise.
     ///
-    /// O(capacity) - drains the heap into a transient `Vec`, filters
-    /// out the target, and rebuilds. The reservoir size drops by one
-    /// on success and the `entries_seen` counter is *not* adjusted
-    /// so the time-decay weight trajectory of future inserts is
-    /// unchanged.
+    /// O(capacity), in place and without allocation. The reservoir
+    /// size drops by one on success and the `entries_seen` counter is
+    /// *not* adjusted so the time-decay weight trajectory of future
+    /// inserts is unchanged.
     ///
     /// Exposed to support explicit deletion flows from the forest
     /// layer (e.g. SOC-driven false-positive retractions) - the
@@ -338,19 +336,12 @@ impl ReservoirSampler {
     /// callers target a specific index.
     pub fn remove(&mut self, point_idx: usize) -> bool {
         let before = self.heap.len();
-        let kept: Vec<WeightedEntry> = self
-            .heap
-            .drain()
-            .filter(|entry| entry.point_idx != point_idx)
-            .collect();
-        let removed = kept.len() < before;
-        // `drain` empties the heap; push every survivor back. Each
-        // `push` is O(log n), so the full rebuild is O(n log n) but
-        // bounded by `capacity ≤ 2048`.
-        for entry in kept {
-            self.heap.push(entry);
-        }
-        removed
+        // `retain` leaves the heap untouched when nothing matches and
+        // otherwise restores the order in one O(n) pass, where draining
+        // and pushing every survivor back cost O(n log n) and a `Vec`
+        // on each call, hit or miss.
+        self.heap.retain(|entry| entry.point_idx != point_idx);
+        self.heap.len() < before
     }
 
     /// Offer `point_idx` to the sampler. Returns the resulting
