@@ -1,10 +1,58 @@
 # anomstream
 
-A Rust toolkit for **streaming anomaly detection**: several detector families (multivariate, per-feature, score-level) and the primitives that turn them into a pipeline - streaming stats, sketches, calibration, alert clustering, SOC triage, hot-path ingress. Streaming, bounded memory, online update throughout.
+A Rust toolkit for **streaming anomaly detection**: it scores each event as it arrives and learns from it, in bounded memory, with no separate training phase. It brings several detector families (multivariate, per-feature, score-level) and the pieces that turn them into a pipeline: sketches, calibration, alert clustering, SOC triage and hot-path ingress.
 
-The Random Cut Forest is a focused port of Guha et al. (ICML 2016) within the AWS SageMaker bounds, not a feature match of `randomcutforest-by-aws`. The toolkit powers the ML pipeline of the **eBPFsentinel Enterprise** agent.
+The Random Cut Forest follows Guha et al. (ICML 2016) and enforces the AWS bounds on its hyperparameters; it does not aim to match every feature of `randomcutforest-by-aws`. The toolkit powers the ML pipeline of the **eBPFsentinel Enterprise** agent.
 
-**Out of scope**: protocol parsers, IP-centric trackers, L7 intelligence; ONNX / torch runtimes, supervised training; rule synthesis, policy engines; density estimation, forecasting, GLAD, near-neighbour lists, `impute()` (the RCF imputation idea survives only as the `forensic_baseline` triage helper).
+## Quickstart
+
+### Multivariate: thresholded Random Cut Forest
+
+```rust,ignore
+use anomstream::ThresholdedForestBuilder;
+
+let mut detector = ThresholdedForestBuilder::<4>::new()
+    .num_trees(100)
+    .sample_size(256)
+    .seed(42)
+    .build()?;
+
+for point in stream_of_points {
+    // Scores the point against what the forest has seen so far, then learns it.
+    let grade = detector.process(point)?;
+    if grade.is_anomaly() {
+        eprintln!("anomaly: score {} above threshold {:.3}", grade.score(), grade.threshold());
+    }
+}
+# Ok::<(), anomstream::RcfError>(())
+```
+
+The threshold adapts to the score stream (mean plus three standard deviations by default), so no score constant is hard-coded. The bare `RandomCutForest` is there when you set the threshold yourself; call `score` before `update`, as `process` does, or the point is scored against a sample that already holds it.
+
+### Per-feature: two-sided CUSUM change-point
+
+```rust,ignore
+use anomstream::{PerFeatureCusum, PerFeatureCusumConfig};
+
+let mut det = PerFeatureCusum::<4>::new(PerFeatureCusumConfig {
+    slack: 0.5,
+    threshold: 5.0,
+});
+
+for point in stream_of_points {
+    let result = det.observe(&point);
+    for alert in &result.alerts {
+        eprintln!(
+            "drift on feature {} ({:?}) magnitude {:.2}",
+            alert.feature_index, alert.direction, alert.magnitude
+        );
+    }
+}
+```
+
+The detectors compose. Feed the forest score into `MetaDriftDetector` to catch a regime change, and run `PerFeatureCusum` alongside to name the feature that drifted.
+
+`stream_of_points` stands for your own source of `[f64; 4]`. Complete programs that run as they are: `core/examples/quickstart.rs`, `core/examples/thresholded.rs` (`cargo run --example thresholded`).
 
 ## Catalogue
 
@@ -12,7 +60,7 @@ The Random Cut Forest is a focused port of Guha et al. (ICML 2016) within the AW
 
 Operate on the joint `[f64; D]` distribution.
 
-- `RandomCutForest<D>` - AWS-conformant aggregate root (Guha 2016)
+- `RandomCutForest<D>` - the forest itself, within the AWS hyperparameter bounds (Guha 2016)
 - `ThresholdedForest<D>` - adaptive threshold wrapper (TRCF)
 - `ShingledForest` - scalar-stream temporal wrapper over the forest
 - `MatrixProfile` - STOMP exact batch time-series discord / motif (complements `ShingledForest`)
@@ -28,7 +76,7 @@ One accumulator per dimension, finds _which_ feature drifted.
 - `PerFeatureCusum<D>` - parallel two-sided CUSUM change-point detector
 - `FeatureDriftDetector<D>` - PSI / KL distributional drift on raw features
 
-### Score-level drift + regime change
+### Score-level drift and regime change
 
 Operate on a scalar anomaly-score stream.
 
@@ -37,7 +85,7 @@ Operate on a scalar anomaly-score stream.
 - `PotDetector` - SPOT / DSPOT univariate Peaks-Over-Threshold (Siffer 2017)
 - `fisher_combine` - combine `k` independent p-values into one test statistic
 
-### Streaming stats + sketches
+### Streaming stats and sketches
 
 Bounded-memory summaries reused across detectors.
 
@@ -50,7 +98,7 @@ Bounded-memory summaries reused across detectors.
 - `BloomFilter` - set membership, zero false negatives, tunable FPR
 - `Normalizer<D>` - per-feature `MinMax` / `ZScore` / `None`, with a `fit` learner
 
-### Explanation + triage
+### Explanation and triage
 
 - `DiVector` + `FeatureGroups` - per-dim and per-group attribution
 - `AttributionStability` - inter-tree dispersion + confidence
@@ -58,7 +106,7 @@ Bounded-memory summaries reused across detectors.
 - `PlattCalibrator` - batch + online-SGD probability calibration
 - `SeverityBands` / `Severity` - ordinal severity classification
 
-### SOC + ops
+### SOC and ops
 
 - `AlertClusterer` / `LshAlertClusterer` - cosine and LSH alert dedup (LSH seeded per instance)
 - `FeedbackStore` - SOC-label-driven score adjustment, at most `MAX_CAPACITY` (65 536) labels
@@ -107,52 +155,6 @@ cargo add anomstream-triage
 
 `cargo add` writes the latest published version into your `Cargo.toml`; the version of each release is on its crates.io page and in the release notes.
 
-## Quickstart
-
-### Multivariate: Random Cut Forest
-
-```rust,ignore
-use anomstream::ForestBuilder;
-
-let mut forest = ForestBuilder::<4>::new()
-    .num_trees(100)
-    .sample_size(256)
-    .seed(42)
-    .build()?;
-
-for point in stream_of_points {
-    forest.update(point)?;
-    let score = forest.score(&point)?;
-    if f64::from(score) > 1.5 {
-        eprintln!("anomaly: {score}");
-    }
-}
-# Ok::<(), anomstream::RcfError>(())
-```
-
-### Per-feature: two-sided CUSUM change-point
-
-```rust,ignore
-use anomstream::{PerFeatureCusum, PerFeatureCusumConfig};
-
-let mut det = PerFeatureCusum::<4>::new(PerFeatureCusumConfig {
-    slack: 0.5,
-    threshold: 5.0,
-});
-
-for point in stream_of_points {
-    let result = det.observe(&point);
-    for alert in &result.alerts {
-        eprintln!(
-            "drift on feature {} ({:?}) magnitude {:.2}",
-            alert.feature_index, alert.direction, alert.magnitude
-        );
-    }
-}
-```
-
-They compose: feed the forest score into `MetaDriftDetector` for regime change, run `PerFeatureCusum` alongside to name the drifting feature, wrap the forest in `ThresholdedForest` for adaptive alerting.
-
 ## Algorithms
 
 - **Random Cut Forest** - Guha, Mishra, Roy, Schrijvers, _Robust Random Cut Forest Based Anomaly Detection on Streams_, ICML 2016. Reservoir sampling without replacement: Park, Ostrouchov, Samatova, Geist - SIAM SDM 2004.
@@ -171,40 +173,40 @@ They compose: feed the forest score into `MetaDriftDetector` for regime change, 
 - **SAGE** - Covert, Lundberg, Lee, _Understanding Global Feature Contributions Through Additive Importance Measures_, NeurIPS 2020.
 - **Welford variance** - Welford, Technometrics 4(3), 1962.
 
-RCF hyperparameter bounds follow AWS SageMaker and are enforced at build time: [docs/conformance_rcf.md](docs/conformance_rcf.md).
+The RCF hyperparameter bounds follow AWS and are enforced at build time: [docs/conformance_rcf.md](docs/conformance_rcf.md).
 
 ## Features
 
-| Cargo feature     | Default | Role                                                                                                                          |
-| ----------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `core`            | ✅      | Re-export of `anomstream-core` (bare forest + primitives)                                                                     |
-| `std`             | ✅      | Standard library support (unlocks the full module surface)                                                                    |
-| `triage`          | ❌      | Re-export of `anomstream-triage` (Platt, SAGE, LSH, feedback, audit)                                                          |
-| `hotpath`         | ❌      | Re-export of `anomstream-hotpath` (sampler, rate cap, MPSC channel)                                                           |
-| `parallel`        | ❌      | Per-tree / batch parallelism via `rayon` (implies `std`)                                                                      |
-| `serde`           | ❌      | State serialisation                                                                                                           |
-| `postcard`        | ❌      | Compact binary persistence (implies `serde`)                                                                                  |
-| `serde_json`      | ❌      | JSON persistence (implies `serde`)                                                                                            |
-| `packed-cut`      | ❌      | Narrows `Cut` to `{u8 dim, f32 value}` (8 B instead of 16 B); caps the dimension at 256, snapshots wire-incompatible with default builds |
+| Cargo feature     | Default | Role                                                                                                                                             |
+| ----------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `core`            | ✅      | Re-export of `anomstream-core` (bare forest + primitives)                                                                                        |
+| `std`             | ✅      | Standard library support (unlocks the full module surface)                                                                                       |
+| `triage`          | ❌      | Re-export of `anomstream-triage` (Platt, SAGE, LSH, feedback, audit)                                                                             |
+| `hotpath`         | ❌      | Re-export of `anomstream-hotpath` (sampler, rate cap, MPSC channel)                                                                              |
+| `parallel`        | ❌      | Per-tree / batch parallelism via `rayon` (implies `std`)                                                                                         |
+| `serde`           | ❌      | State serialisation                                                                                                                              |
+| `postcard`        | ❌      | Compact binary persistence (implies `serde`)                                                                                                     |
+| `serde_json`      | ❌      | JSON persistence (implies `serde`)                                                                                                               |
+| `packed-cut`      | ❌      | Narrows `Cut` to `{u8 dim, f32 value}` (8 B instead of 16 B); caps the dimension at 256, snapshots wire-incompatible with default builds         |
 | `audit-integrity` | ❌      | HMAC-SHA256-chained tamper-evident `AuditChain` and `PayloadChain` (pulls `hmac` + `sha2` + `subtle`; implies `triage + std + serde + postcard`) |
-| `full`            | ❌      | Convenience alias for `core + triage + hotpath + std + parallel + serde + postcard + serde_json + audit-integrity`            |
+| `full`            | ❌      | Convenience alias for `core + triage + hotpath + std + parallel + serde + postcard + serde_json + audit-integrity`                               |
 
 The member crates ship `default = []`; enable `std`, `serde` and the rest explicitly when depending on them directly.
 
 ### Module availability table
 
-| Module / type                                                                                                                         | Requires feature              |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `RandomCutForest`, `ThresholdedForest`, `RcfConfig`, `ForestBuilder`                                                                  | always (core, no_std + alloc) |
-| `OnlineStats`, `Normalizer`, `PerFeatureEwma`, `PerFeatureCusum`, `FeatureDriftDetector`, `MetaDriftDetector`                         | always (core, no_std + alloc) |
-| `TDigest`, `ScoreHistogram`, `ForensicBaseline`, `SeverityBands`, `AttributionStability`, `BootstrapReport`                           | always (core, no_std + alloc) |
-| `AdwinDetector`, `PotDetector`, `ensemble::fisher_combine`                                                                            | `std`                         |
-| `CountMinSketch`, `HyperLogLog`, `SpaceSaving`, `BloomFilter`                                                                         | `std`                         |
-| `ShingledForest`, `DynamicForest`, `DriftAwareForest`, `TenantForestPool`, `MatrixProfile`                                            | `std`                         |
-| `TsbAdMDataset`, `vus_pr` / `range_auc_pr`                                                                                            | `std`                         |
-| `AlertClusterer`, `AlertRecord`, `FeedbackStore`, `PlattCalibrator`, `SageEstimator`, `LshAlertClusterer`                             | `triage` (+ `std`)            |
+| Module / type                                                                                                                              | Requires feature              |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------- |
+| `RandomCutForest`, `ThresholdedForest`, `RcfConfig`, `ForestBuilder`                                                                       | always (core, no_std + alloc) |
+| `OnlineStats`, `Normalizer`, `PerFeatureEwma`, `PerFeatureCusum`, `FeatureDriftDetector`, `MetaDriftDetector`                              | always (core, no_std + alloc) |
+| `TDigest`, `ScoreHistogram`, `ForensicBaseline`, `SeverityBands`, `AttributionStability`, `BootstrapReport`                                | always (core, no_std + alloc) |
+| `AdwinDetector`, `PotDetector`, `ensemble::fisher_combine`                                                                                 | `std`                         |
+| `CountMinSketch`, `HyperLogLog`, `SpaceSaving`, `BloomFilter`                                                                              | `std`                         |
+| `ShingledForest`, `DynamicForest`, `DriftAwareForest`, `TenantForestPool`, `MatrixProfile`                                                 | `std`                         |
+| `TsbAdMDataset`, `vus_pr` / `range_auc_pr`                                                                                                 | `std`                         |
+| `AlertClusterer`, `AlertRecord`, `FeedbackStore`, `PlattCalibrator`, `SageEstimator`, `LshAlertClusterer`                                  | `triage` (+ `std`)            |
 | `AuditChain`, `AuditChainEntry`, `verify_audit_chain`, `PayloadChain`, `PayloadChainEntry`, `verify_payload_chain`, `AUDIT_CHAIN_*` consts | `audit-integrity`             |
-| `UpdateSampler`, `PrefixRateCap`, `update_channel`, `try_update_channel`, `MetricsSink`, `MAX_CHANNEL_CAPACITY`, `METRICS_BATCH_SIZE` | `hotpath` (+ `std`)           |
+| `UpdateSampler`, `PrefixRateCap`, `update_channel`, `try_update_channel`, `MetricsSink`, `MAX_CHANNEL_CAPACITY`, `METRICS_BATCH_SIZE`      | `hotpath` (+ `std`)           |
 
 ### `no_std` + `alloc`
 
@@ -220,7 +222,13 @@ CI and the publish gate check `anomstream-core` and `anomstream-triage` with `--
 
 ## Performance
 
-Bench matrix, reference figures and how to run them: [docs/performance.md](docs/performance.md).
+On the reference laptop (Intel Core i7-1370P), a forest of 100 trees over 16 features:
+
+- scores a point in **22 µs** and learns one in **26 µs**, on a single probe;
+- with `score_codisp`, the scoring AWS Java and rrcf use, reaches a weighted ROC-AUC of **0.776** on NAB `realKnownCause`, against 0.757 for the AWS Java implementation and 0.748 for rrcf;
+- with the same scoring, reaches **0.768** on the 192 TSB-AD-M series it covers, against 0.753 for the AWS Java implementation.
+
+Bench matrix, the method behind these figures and how to run them: [docs/performance.md](docs/performance.md).
 
 ## Quality evaluation (TSB-AD-M)
 
@@ -256,6 +264,13 @@ cargo deny check
 
 Never `cargo test --workspace --no-default-features`: it turns every member's features off at once, so the facade loses its `core` re-exports and `anomstream-hotpath` compiles to nothing. The no_std surface is checked crate by crate.
 
+## Out of scope
+
+- Protocol parsers, IP-centric trackers, L7 intelligence.
+- ONNX or torch runtimes, supervised training.
+- Rule synthesis, policy engines.
+- From the AWS forest: density estimation, forecasting, GLAD, near-neighbour lists and imputation (`forensic_baseline` covers the post-hoc part of imputation).
+
 ## License
 
-[Apache-2.0](LICENSE). Contributions under the same licence.
+[Apache-2.0](LICENSE). Contributions under the same license.
