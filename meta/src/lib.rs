@@ -39,13 +39,13 @@
 //! use anomstream::hot_path::{PrefixRateCap, UpdateSampler};
 //! ```
 //!
-//! Hot-path primitives live under a [`hot_path`] submodule to
+//! Hot-path primitives live under a `hot_path` submodule to
 //! preserve the `anomstream::hot_path::*` import path used by
 //! pre-workspace-split callers and to flag the opinionated nature
 //! of that layer.
 //!
 //! Sibling member namespaces also stay accessible verbatim via
-//! [`core_lib`], [`triage_lib`], [`hotpath_lib`] when a consumer
+//! `core_lib`, `triage_lib`, `hotpath_lib` when a consumer
 //! needs to spell a deep module path (e.g.
 //! `anomstream::core_lib::persistence::Snapshot`,
 //! `anomstream::core_lib::serde_util::*`,
@@ -66,8 +66,8 @@
 //! adds the matching `pub use` here, and `SemVer` guarantees
 //! travel through `cargo publish` rather than through prose.
 //!
-//! Items reachable only via [`core_lib`] / [`triage_lib`] /
-//! [`hotpath_lib`] are **not** part of that committed surface -
+//! Items reachable only via `core_lib` / `triage_lib` /
+//! `hotpath_lib` are **not** part of that committed surface -
 //! their stability follows the owning member crate's `SemVer`
 //! contract directly. Catalogue + member ownership table:
 //! `docs/features.md`.
