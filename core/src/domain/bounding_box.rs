@@ -103,6 +103,44 @@ impl<const D: usize> BoundingBox<D> {
         Ok(Self { min, max })
     }
 
+    /// Degenerate box at the origin. Fills the slots of the node
+    /// store that hold no node, whose box is never read.
+    #[must_use]
+    #[inline]
+    pub(crate) const fn origin() -> Self {
+        Self {
+            min: [0.0; D],
+            max: [0.0; D],
+        }
+    }
+
+    /// Whether `point` lies inside the box, bounds included.
+    ///
+    /// `false` when `point.len() != D` or when a coordinate is `NaN`.
+    /// A contained point needs no extension on any dimension, so
+    /// [`Self::probability_of_cut`] and
+    /// [`Self::total_probability_of_cut`] both return exactly `0.0`
+    /// for it: the tree relies on this to skip the ancestors whose
+    /// box already holds the query.
+    #[must_use]
+    #[inline]
+    pub fn contains(&self, point: &[f64]) -> bool {
+        point.len() == D
+            && self
+                .min
+                .iter()
+                .zip(&self.max)
+                .zip(point)
+                .all(|((&lo, &hi), &p)| lo <= p && p <= hi)
+    }
+
+    /// Whether `other` lies inside this box, bounds included.
+    #[must_use]
+    #[inline]
+    pub fn encloses(&self, other: &Self) -> bool {
+        self.contains(&other.min) && self.contains(&other.max)
+    }
+
     /// Dimensionality of the box (compile-time constant `D`).
     #[must_use]
     #[inline]
@@ -535,6 +573,46 @@ mod tests {
         let (p, per_dim) = b.probability_of_cut(&[5.0, 5.0]).unwrap();
         assert_eq!(p, 0.0);
         assert_eq!(per_dim, [0.0, 0.0]);
+    }
+
+    #[test]
+    fn contains_is_inclusive_and_refuses_nan_and_wrong_length() {
+        let mut b = BoundingBox::<2>::from_point(&[0.0, 0.0]).unwrap();
+        b.extend(&[10.0, 10.0]).unwrap();
+        assert!(b.contains(&[0.0, 10.0]));
+        assert!(b.contains(&[5.0, 5.0]));
+        assert!(!b.contains(&[5.0, 10.5]));
+        assert!(!b.contains(&[-0.1, 5.0]));
+        assert!(!b.contains(&[f64::NAN, 5.0]));
+        assert!(!b.contains(&[5.0]));
+    }
+
+    #[test]
+    fn contained_point_has_exactly_zero_cut_probability() {
+        let mut b = BoundingBox::<5>::from_point(&[0.0, -3.0, 1.0, 2.0, 7.5]).unwrap();
+        b.extend(&[10.0, 4.0, 1.0, 9.0, 8.25]).unwrap();
+        for p in [
+            [0.0, -3.0, 1.0, 2.0, 7.5],
+            [10.0, 4.0, 1.0, 9.0, 8.25],
+            [3.3, 0.1, 1.0, 2.0, 8.0],
+        ] {
+            assert!(b.contains(&p));
+            assert_eq!(b.total_probability_of_cut(&p).unwrap().to_bits(), 0);
+            let (total, per_dim) = b.probability_of_cut(&p).unwrap();
+            assert_eq!(total.to_bits(), 0);
+            assert!(per_dim.iter().all(|x| x.to_bits() == 0));
+        }
+    }
+
+    #[test]
+    fn encloses_compares_both_corners() {
+        let mut outer = BoundingBox::<2>::from_point(&[0.0, 0.0]).unwrap();
+        outer.extend(&[10.0, 10.0]).unwrap();
+        let mut inner = BoundingBox::<2>::from_point(&[1.0, 0.0]).unwrap();
+        inner.extend(&[10.0, 9.0]).unwrap();
+        assert!(outer.encloses(&inner));
+        assert!(outer.encloses(&outer));
+        assert!(!inner.encloses(&outer));
     }
 
     #[test]

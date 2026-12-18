@@ -182,7 +182,6 @@ pub(super) fn walk_codisp<const D: usize>(
     store: &crate::tree::NodeStore<D>,
     leaf: crate::tree::NodeRef,
 ) -> RcfResult<f64> {
-    use crate::tree::NodeView;
     let mut cur = leaf;
     let mut max_disp = 0.0_f64;
     while let Some(parent_ref) = store.parent(cur)? {
@@ -192,14 +191,8 @@ pub(super) fn walk_codisp<const D: usize>(
         } else {
             parent.left
         };
-        let sibling_mass = match store.view(sibling_ref)? {
-            NodeView::Internal(i) => i.mass,
-            NodeView::Leaf(l) => l.mass,
-        };
-        let current_mass = match store.view(cur)? {
-            NodeView::Internal(i) => i.mass,
-            NodeView::Leaf(l) => l.mass,
-        };
+        let sibling_mass = store.view(sibling_ref)?.mass();
+        let current_mass = store.view(cur)?.mass();
         if current_mass == 0 {
             break;
         }

@@ -399,8 +399,9 @@ impl<const D: usize> RandomCutForest<D> {
         }
     }
 
-    /// Pessimistic memory upper bound (in bytes) of the forest's
-    /// payload: point store + per-tree node arenas + per-tree sampler
+    /// Memory estimate (in bytes) of the forest's payload: point
+    /// store + per-tree node arenas
+    /// ([`crate::NodeStore::heap_bytes_for`]) + per-tree sampler
     /// heaps + per-tree RNG state.
     #[must_use]
     pub fn memory_estimate(&self) -> usize {
@@ -409,7 +410,10 @@ impl<const D: usize> RandomCutForest<D> {
             total += sampler.capacity() * 16;
             total += core::mem::size_of::<ChaCha8Rng>();
         }
-        total += self.trees.len() * (2 * self.config.sample_size * 48);
+        // Node arenas, sized from the real storage types: they
+        // follow `D` and the `packed-cut` feature.
+        total +=
+            self.trees.len() * crate::tree::NodeStore::<D>::heap_bytes_for(self.config.sample_size);
         total
     }
 

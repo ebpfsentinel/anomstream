@@ -11,8 +11,8 @@
 //! - [`delete`](RandomCutTree::delete) - remove a leaf, merge its
 //!   sibling up into the parent's slot, and recompute ancestor masses
 //!   and bounding boxes.
-//! - [`traverse`](RandomCutTree::traverse) - walk root→leaf along the
-//!   stored cuts, dispatching per-node callbacks to a
+//! - [`traverse`](RandomCutTree::traverse) - walk from the root to a
+//!   leaf along the stored cuts, dispatching per-node callbacks to a
 //!   [`crate::visitor::Visitor`].
 //!
 //! The tree never owns point coordinates - callers (the forest
@@ -93,7 +93,7 @@ pub struct RandomCutTree<const D: usize> {
     root: Option<NodeRef>,
     /// Backing storage for all live nodes.
     store: NodeStore<D>,
-    /// Reverse index: `point_idx → leaf NodeRef` for `O(1)` deletions.
+    /// Reverse index from `point_idx` to its leaf `NodeRef`, for `O(1)` deletions.
     /// Backed by a sparse `Vec<Option<NodeRef>>` indexed by `point_idx` -
     /// the forest's `PointStore` reuses freed slots so the indices
     /// stay dense in steady state. Maintained alongside
@@ -242,9 +242,11 @@ impl<const D: usize> RandomCutTree<D> {
     ///
     /// - [`RcfError::DimensionMismatch`] when `point.len() != self.dimension()`.
     /// - [`RcfError::NaNValue`] when `point` contains a non-finite component.
-    /// - [`RcfError::InvalidConfig`] when `point_idx` is already present.
+    /// - [`RcfError::InvalidConfig`] when `point_idx` is already present
+    ///   or does not fit in 32 bits.
     /// - [`RcfError::InvalidConfig`] when the underlying store runs out
-    ///   of internal or leaf slots.
+    ///   of internal or leaf slots, or when the tree already holds
+    ///   `u32::MAX` points.
     pub fn add<R, P>(
         &mut self,
         point_idx: usize,
@@ -264,12 +266,25 @@ impl<const D: usize> RandomCutTree<D> {
             ));
         }
 
+        // Refused before anything is touched, so a failed insert
+        // leaves the tree as it was.
+        if u32::try_from(point_idx).is_err() {
+            return Err(RcfError::InvalidConfig(
+                format!("RandomCutTree::add: point_idx {point_idx} exceeds u32::MAX").into(),
+            ));
+        }
+
         let Some(root) = self.root else {
             let leaf = self.store.add_leaf(point_idx, None, 1)?;
             self.leaf_index_set(point_idx, leaf);
             self.root = Some(leaf);
             return Ok(());
         };
+        if self.store.view(root)?.mass() >= u64::from(u32::MAX) {
+            return Err(RcfError::InvalidConfig(
+                "RandomCutTree::add: the tree already holds u32::MAX points".into(),
+            ));
+        }
 
         self.insert_at(root, point_idx, point, points, rng)
     }
@@ -300,7 +315,14 @@ impl<const D: usize> RandomCutTree<D> {
     {
         let mut n = start;
         loop {
-            let n_bbox = self.bbox_of(n, points)?;
+            // One fetch per level: the box to sample over and, for an
+            // internal node, the child its cut sends the point to.
+            let (n_bbox, next) = if n.is_leaf() {
+                (Cow::Owned(self.leaf_bbox(n, points)?), None)
+            } else {
+                let (data, bbox) = self.store.internal_with_bbox(n)?;
+                (Cow::Borrowed(bbox), Some(data.child_towards(point)))
+            };
 
             // Sample over the *virtual* augmented bbox - no allocation
             // unless we end up materialising the cached bbox for the
@@ -326,30 +348,22 @@ impl<const D: usize> RandomCutTree<D> {
 
             // The cut did not isolate: follow the cut this node
             // already carries.
-            n = match self.store.view(n)? {
-                NodeView::Internal(i) => {
-                    if i.cut.left_of(point) {
-                        i.left
-                    } else {
-                        i.right
-                    }
-                }
-                NodeView::Leaf(_) => {
-                    // A cut over a non-degenerate augmented bbox always
-                    // isolates one of two distinct points in the default
-                    // `f64` representation, so reaching a leaf here is a bug.
-                    #[cfg(not(feature = "packed-cut"))]
-                    return Err(RcfError::InvalidConfig(
-                        "RandomCutTree::insert_at: leaf reached without isolation".into(),
-                    ));
-                    // Under `packed-cut` two `f64`-distinct points can be
-                    // closer than an `f32` ULP on every dimension, so no
-                    // `f32` cut can separate them. They are coincident at the
-                    // stored resolution - absorb the new point as a duplicate.
-                    #[cfg(feature = "packed-cut")]
-                    return self.absorb_duplicate(n, point_idx);
-                }
+            let Some(child) = next else {
+                // A cut over a non-degenerate augmented bbox always
+                // isolates one of two distinct points in the default
+                // `f64` representation, so reaching a leaf here is a bug.
+                #[cfg(not(feature = "packed-cut"))]
+                return Err(RcfError::InvalidConfig(
+                    "RandomCutTree::insert_at: leaf reached without isolation".into(),
+                ));
+                // Under `packed-cut` two `f64`-distinct points can be
+                // closer than an `f32` ULP on every dimension, so no
+                // `f32` cut can separate them. They are coincident at the
+                // stored resolution - absorb the new point as a duplicate.
+                #[cfg(feature = "packed-cut")]
+                return self.absorb_duplicate(n, point_idx);
             };
+            n = child;
         }
     }
 
@@ -361,14 +375,26 @@ impl<const D: usize> RandomCutTree<D> {
                 "RandomCutTree::absorb_duplicate called on internal node".into(),
             ));
         }
-        let mass = self.store.view(n)?.mass();
-        self.store.set_mass(n, mass + 1)?;
+        self.shift_masses_to_root(n, MassShift::Gain)?;
         self.leaf_index_set(point_idx, n);
-        let mut cur = n;
-        while let Some(parent) = self.store.parent(cur)? {
-            let m = self.store.view(parent)?.mass();
-            self.store.set_mass(parent, m + 1)?;
-            cur = parent;
+        Ok(())
+    }
+
+    /// Add one point to, or take one from, the mass of `start` and of
+    /// every ancestor, one fetch per level.
+    fn shift_masses_to_root(&mut self, start: NodeRef, shift: MassShift) -> RcfResult<()> {
+        let mut cur = Some(start);
+        while let Some(node) = cur {
+            cur = match self.store.view_mut(node)? {
+                NodeViewMut::Internal(i) => {
+                    i.mass = shift.apply(i.mass)?;
+                    i.parent()
+                }
+                NodeViewMut::Leaf(l) => {
+                    l.mass = shift.apply(l.mass)?;
+                    l.parent()
+                }
+            };
         }
         Ok(())
     }
@@ -386,9 +412,9 @@ impl<const D: usize> RandomCutTree<D> {
         let new_leaf = self.store.add_leaf(point_idx, None, 1)?;
         self.leaf_index_set(point_idx, new_leaf);
 
-        let parent_of_n = self.store.parent(n)?;
-        let n_mass = self.store.view(n)?.mass();
-        let new_mass = n_mass + 1;
+        let n_view = self.store.view(n)?;
+        let parent_of_n = n_view.parent();
+        let new_mass = n_view.mass() + 1;
 
         let (left, right) = if cut.left_of(point) {
             (new_leaf, n)
@@ -424,18 +450,11 @@ impl<const D: usize> RandomCutTree<D> {
             self.root = Some(new);
             return Ok(());
         };
-        let (l, r) = match self.store.view(parent)? {
-            NodeView::Internal(i) => (i.left, i.right),
-            NodeView::Leaf(_) => {
-                return Err(RcfError::InvalidConfig(
-                    "RandomCutTree::replace_in_parent: parent is leaf".into(),
-                ));
-            }
-        };
-        if l.raw() == old.raw() {
-            self.store.set_internal_children(parent, new, r)?;
-        } else if r.raw() == old.raw() {
-            self.store.set_internal_children(parent, l, new)?;
+        let data = self.store.internal_mut(parent)?;
+        if data.left.raw() == old.raw() {
+            data.left = new;
+        } else if data.right.raw() == old.raw() {
+            data.right = new;
         } else {
             return Err(RcfError::InvalidConfig(
                 "RandomCutTree::replace_in_parent: orphan".into(),
@@ -444,25 +463,17 @@ impl<const D: usize> RandomCutTree<D> {
         Ok(())
     }
 
-    /// Walk from `start` up to the root incrementing mass and
-    /// extending each cached internal bounding box by `point` -
-    /// in-place extend via [`NodeStore::view_mut`] avoids the
-    /// `bbox.clone() + set_internal_bbox` round trip on every level.
+    /// Walk from the internal node `start` up to the root, adding one
+    /// to each mass and extending each cached bounding box by `point`
+    /// in place. Mass and box sit in two arrays, fetched together
+    /// once per level.
     fn update_ancestors_after_insert(&mut self, start: NodeRef, point: &[f64]) -> RcfResult<()> {
         let mut cur = Some(start);
         while let Some(node) = cur {
-            let parent = match self.store.view_mut(node)? {
-                NodeViewMut::Internal(i) => {
-                    i.mass += 1;
-                    i.bbox.extend(point)?;
-                    i.parent
-                }
-                NodeViewMut::Leaf(l) => {
-                    l.mass += 1;
-                    l.parent
-                }
-            };
-            cur = parent;
+            let (data, bbox) = self.store.internal_with_bbox_mut(node)?;
+            data.mass = MassShift::Gain.apply(data.mass)?;
+            bbox.extend(point)?;
+            cur = data.parent();
         }
         Ok(())
     }
@@ -508,20 +519,14 @@ impl<const D: usize> RandomCutTree<D> {
             )
         })?;
 
-        let leaf_mass = self.store.view(leaf)?.mass();
-        if leaf_mass > 1 {
-            self.store.set_mass(leaf, leaf_mass - 1)?;
-            let mut cur = leaf;
-            while let Some(parent) = self.store.parent(cur)? {
-                let m = self.store.view(parent)?.mass();
-                self.store.set_mass(parent, m - 1)?;
-                cur = parent;
-            }
+        let leaf_data = *self.store.leaf(leaf)?;
+        if leaf_data.mass > 1 {
+            self.shift_masses_to_root(leaf, MassShift::Loss)?;
             // Drop this idx from the reverse index - the leaf still
             // represents the other copies of the point under their own
             // point_idx, but `point_idx` itself is gone.
             self.leaf_index_clear(point_idx);
-            if self.store.leaf(leaf)?.point_idx == point_idx {
+            if leaf_data.point_index() == point_idx {
                 let heir = survivors
                     .into_iter()
                     .find(|&i| i != point_idx && self.leaf_index_get(i) == Some(leaf))
@@ -531,13 +536,17 @@ impl<const D: usize> RandomCutTree<D> {
                             "RandomCutTree::delete: duplicate leaf has no surviving copy".into(),
                         )
                     })?;
-                self.store.leaf_mut(leaf)?.point_idx = heir;
+                self.store.leaf_mut(leaf)?.point_idx = u32::try_from(heir).map_err(|_| {
+                    RcfError::InvalidConfig(
+                        format!("RandomCutTree::delete: point_idx {heir} exceeds u32::MAX").into(),
+                    )
+                })?;
             }
             return Ok(());
         }
 
         // mass == 1: remove the leaf entirely.
-        let parent_of_leaf = self.store.parent(leaf)?;
+        let parent_of_leaf = leaf_data.parent();
         self.leaf_index_clear(point_idx);
         self.store.delete(leaf)?;
 
@@ -546,22 +555,13 @@ impl<const D: usize> RandomCutTree<D> {
             return Ok(());
         };
 
-        let sibling = match self.store.view(parent)? {
-            NodeView::Internal(i) => {
-                if i.left.raw() == leaf.raw() {
-                    i.right
-                } else {
-                    i.left
-                }
-            }
-            NodeView::Leaf(_) => {
-                return Err(RcfError::InvalidConfig(
-                    "RandomCutTree::delete: parent is leaf".into(),
-                ));
-            }
+        let parent_data = *self.store.internal(parent)?;
+        let sibling = if parent_data.left.raw() == leaf.raw() {
+            parent_data.right
+        } else {
+            parent_data.left
         };
-
-        let grandparent = self.store.parent(parent)?;
+        let grandparent = parent_data.parent();
         self.store.set_parent(sibling, grandparent)?;
         self.store.delete(parent)?;
 
@@ -570,23 +570,7 @@ impl<const D: usize> RandomCutTree<D> {
                 self.root = Some(sibling);
             }
             Some(gp) => {
-                let (l, r) = match self.store.view(gp)? {
-                    NodeView::Internal(i) => (i.left, i.right),
-                    NodeView::Leaf(_) => {
-                        return Err(RcfError::InvalidConfig(
-                            "RandomCutTree::delete: grandparent is leaf".into(),
-                        ));
-                    }
-                };
-                if l.raw() == parent.raw() {
-                    self.store.set_internal_children(gp, sibling, r)?;
-                } else if r.raw() == parent.raw() {
-                    self.store.set_internal_children(gp, l, sibling)?;
-                } else {
-                    return Err(RcfError::InvalidConfig(
-                        "RandomCutTree::delete: parent not registered with grandparent".into(),
-                    ));
-                }
+                self.replace_in_parent(Some(gp), parent, sibling)?;
                 self.recompute_ancestors(gp, points)?;
             }
         }
@@ -594,9 +578,9 @@ impl<const D: usize> RandomCutTree<D> {
         Ok(())
     }
 
-    /// Walk from `start` up to the root decrementing mass and
-    /// recomputing each internal bounding box from its (post-merge)
-    /// children, until one of them is found unchanged.
+    /// Walk from the internal node `start` up to the root, taking one
+    /// from each mass and recomputing each bounding box from its
+    /// (post-merge) children, until one of them is found unchanged.
     fn recompute_ancestors<P>(&mut self, start: NodeRef, points: &P) -> RcfResult<()>
     where
         P: PointAccessor<D> + ?Sized,
@@ -608,21 +592,21 @@ impl<const D: usize> RandomCutTree<D> {
         // further up is unchanged too and only the masses are left.
         let mut boxes_settled = false;
         while let Some(node) = cur {
-            let m = self.store.view(node)?.mass();
-            self.store.set_mass(node, m - 1)?;
-            if node.is_internal() && !boxes_settled {
-                let new_bbox = self.compute_internal_bbox(node, points)?;
-                let unchanged = matches!(
-                    self.store.view(node)?,
-                    NodeView::Internal(i) if i.bbox == new_bbox
-                );
-                if unchanged {
+            let recomputed = if boxes_settled {
+                None
+            } else {
+                Some(self.compute_internal_bbox(node, points)?)
+            };
+            let (data, bbox) = self.store.internal_with_bbox_mut(node)?;
+            data.mass = MassShift::Loss.apply(data.mass)?;
+            if let Some(new_bbox) = recomputed {
+                if *bbox == new_bbox {
                     boxes_settled = true;
                 } else {
-                    self.store.set_internal_bbox(node, new_bbox)?;
+                    *bbox = new_bbox;
                 }
             }
-            cur = self.store.parent(node)?;
+            cur = data.parent();
         }
         Ok(())
     }
@@ -632,41 +616,41 @@ impl<const D: usize> RandomCutTree<D> {
     where
         P: PointAccessor<D> + ?Sized,
     {
-        let (left, right) = match self.store.view(n)? {
-            NodeView::Internal(i) => (i.left, i.right),
-            NodeView::Leaf(_) => {
-                return Err(RcfError::InvalidConfig(
-                    "RandomCutTree::compute_internal_bbox called on leaf".into(),
-                ));
-            }
-        };
-        let lb = self.bbox_of(left, points)?;
-        let rb = self.bbox_of(right, points)?;
+        let data = self.store.internal(n)?;
+        let lb = self.bbox_of(data.left, points)?;
+        let rb = self.bbox_of(data.right, points)?;
         Ok(lb.merged(&rb))
     }
 
     /// Borrow or build the bounding box of any node (internal: cached -
-    /// borrowed via [`Cow::Borrowed`] to skip an allocation; leaf:
-    /// built on the fly from the point store entry as
-    /// [`Cow::Owned`]).
-    fn bbox_of<'a, P>(&'a self, n: NodeRef, points: &'a P) -> RcfResult<Cow<'a, BoundingBox<D>>>
+    /// borrowed via [`Cow::Borrowed`] to skip a copy; leaf: built on
+    /// the fly from the point store entry as [`Cow::Owned`]).
+    fn bbox_of<'a, P>(&'a self, n: NodeRef, points: &P) -> RcfResult<Cow<'a, BoundingBox<D>>>
     where
         P: PointAccessor<D> + ?Sized,
     {
-        match self.store.view(n)? {
-            NodeView::Internal(i) => Ok(Cow::Borrowed(&i.bbox)),
-            NodeView::Leaf(l) => {
-                let p = points.point(l.point_idx).ok_or(RcfError::OutOfBounds {
-                    index: l.point_idx,
-                    len: 0,
-                })?;
-                Ok(Cow::Owned(BoundingBox::<D>::from_point(p)?))
-            }
+        if n.is_leaf() {
+            Ok(Cow::Owned(self.leaf_bbox(n, points)?))
+        } else {
+            Ok(Cow::Borrowed(self.store.internal_bbox(n)?))
         }
     }
 
-    /// Non-mutating codisp estimate - walks root → leaf following
-    /// the stored cuts and accumulates the maximum per-depth ratio
+    /// Degenerate bounding box of a leaf, built from the point it
+    /// resolves through.
+    fn leaf_bbox<P>(&self, n: NodeRef, points: &P) -> RcfResult<BoundingBox<D>>
+    where
+        P: PointAccessor<D> + ?Sized,
+    {
+        let idx = self.store.leaf(n)?.point_index();
+        let p = points
+            .point(idx)
+            .ok_or(RcfError::OutOfBounds { index: idx, len: 0 })?;
+        BoundingBox::<D>::from_point(p)
+    }
+
+    /// Non-mutating codisp estimate - walks from the root to a leaf
+    /// following the stored cuts and accumulates the maximum per-depth ratio
     /// `sibling_mass / subtree_mass` across the descent path.
     ///
     /// Matches the shape of the mutating [`crate::RandomCutForest::score_codisp`]
@@ -694,29 +678,30 @@ impl<const D: usize> RandomCutTree<D> {
         let Some(root) = self.root else {
             return Err(RcfError::EmptyForest);
         };
-        let mut cur = root;
+        // The view of the child the walk moves to is the node of the
+        // next level: it is fetched once and carried over.
+        let mut cur = self.store.view(root)?;
         let mut max_disp = 0.0_f64;
         loop {
-            match self.store.view(cur)? {
-                crate::tree::NodeView::Leaf(_) => return Ok(max_disp),
-                crate::tree::NodeView::Internal(i) => {
-                    let (next, sibling) = if i.cut.left_of(point) {
-                        (i.left, i.right)
-                    } else {
-                        (i.right, i.left)
-                    };
-                    let next_mass = self.store.view(next)?.mass();
-                    let sibling_mass = self.store.view(sibling)?.mass();
-                    if next_mass > 0 {
-                        #[allow(clippy::cast_precision_loss)]
-                        let disp = sibling_mass as f64 / next_mass as f64;
-                        if disp > max_disp {
-                            max_disp = disp;
-                        }
-                    }
-                    cur = next;
+            let NodeView::Internal(i) = cur else {
+                return Ok(max_disp);
+            };
+            let (next, sibling) = if i.cut.left_of(point) {
+                (i.left, i.right)
+            } else {
+                (i.right, i.left)
+            };
+            let next_view = self.store.view(next)?;
+            let next_mass = next_view.mass();
+            let sibling_mass = self.store.view(sibling)?.mass();
+            if next_mass > 0 {
+                #[allow(clippy::cast_precision_loss)]
+                let disp = sibling_mass as f64 / next_mass as f64;
+                if disp > max_disp {
+                    max_disp = disp;
                 }
             }
+            cur = next_view;
         }
     }
 
@@ -740,37 +725,91 @@ impl<const D: usize> RandomCutTree<D> {
         let Some(root) = self.root else {
             return Err(RcfError::EmptyForest);
         };
+        self.walk_every_node(root, point, points, &mut visitor)?;
+        Ok(visitor.result())
+    }
+
+    /// Top-down walk reporting every internal node of the path.
+    fn walk_every_node<V: Visitor<D>, P: PointAccessor<D> + ?Sized>(
+        &self,
+        root: NodeRef,
+        point: &[f64],
+        points: &P,
+        visitor: &mut V,
+    ) -> RcfResult<()> {
         let mut node = root;
         let mut depth = 0_usize;
-        loop {
-            match self.store.view(node)? {
-                NodeView::Leaf(l) => {
-                    let held = points.point(l.point_idx).ok_or(RcfError::OutOfBounds {
-                        index: l.point_idx,
-                        len: 0,
-                    })?;
-                    let matches = held.as_slice() == point;
-                    visitor.accept_leaf(depth, l.mass, l.point_idx, held, matches);
-                    break;
-                }
-                NodeView::Internal(i) => {
-                    if visitor.needs_per_dim_prob() {
-                        let (prob, per_dim) = i.bbox.probability_of_cut(point)?;
-                        visitor.accept_internal(depth, i.mass, &i.cut, &i.bbox, prob, &per_dim);
-                    } else {
-                        let prob = i.bbox.total_probability_of_cut(point)?;
-                        visitor.accept_internal(depth, i.mass, &i.cut, &i.bbox, prob, &[]);
-                    }
-                    node = if i.cut.left_of(point) {
-                        i.left
-                    } else {
-                        i.right
-                    };
-                    depth += 1;
-                }
-            }
+        while node.is_internal() {
+            node = self.visit_internal(node, depth, point, visitor)?;
+            depth += 1;
         }
-        Ok(visitor.result())
+        self.visit_leaf(node, depth, point, points, visitor)
+    }
+
+    /// Report the internal node `node` to `visitor` and return the
+    /// child the walk moves to.
+    #[inline]
+    fn visit_internal<V: Visitor<D>>(
+        &self,
+        node: NodeRef,
+        depth: usize,
+        point: &[f64],
+        visitor: &mut V,
+    ) -> RcfResult<NodeRef> {
+        let (data, bbox) = self.store.internal_with_bbox(node)?;
+        let mass = u64::from(data.mass);
+        if visitor.needs_per_dim_prob() {
+            let (prob, per_dim) = bbox.probability_of_cut(point)?;
+            visitor.accept_internal(depth, mass, &data.cut, bbox, prob, &per_dim);
+        } else {
+            let prob = bbox.total_probability_of_cut(point)?;
+            visitor.accept_internal(depth, mass, &data.cut, bbox, prob, &[]);
+        }
+        Ok(data.child_towards(point))
+    }
+
+    /// Report the leaf the walk ends on to `visitor`.
+    #[inline]
+    fn visit_leaf<V: Visitor<D>, P: PointAccessor<D> + ?Sized>(
+        &self,
+        leaf: NodeRef,
+        depth: usize,
+        point: &[f64],
+        points: &P,
+        visitor: &mut V,
+    ) -> RcfResult<()> {
+        let data = self.store.leaf(leaf)?;
+        let idx = data.point_index();
+        let held = points
+            .point(idx)
+            .ok_or(RcfError::OutOfBounds { index: idx, len: 0 })?;
+        let matches = held.as_slice() == point;
+        visitor.accept_leaf(depth, u64::from(data.mass), idx, held, matches);
+        Ok(())
+    }
+}
+
+/// One point entering or leaving the subtree of a node.
+#[derive(Clone, Copy)]
+enum MassShift {
+    /// A point was inserted below the node.
+    Gain,
+    /// A point was removed from below the node.
+    Loss,
+}
+
+impl MassShift {
+    /// Mass after the shift. A mass that would leave the `u32` range
+    /// means the tree invariants no longer hold, reported as a typed
+    /// error.
+    #[inline]
+    fn apply(self, mass: u32) -> RcfResult<u32> {
+        let shifted = match self {
+            Self::Gain => mass.checked_add(1),
+            Self::Loss => mass.checked_sub(1),
+        };
+        shifted
+            .ok_or_else(|| RcfError::InvalidConfig("RandomCutTree: node mass out of range".into()))
     }
 }
 
@@ -812,7 +851,9 @@ impl<const D: usize> RandomCutTree<D> {
     /// walk from the root must reach every live node exactly once -
     /// a node reached twice is a cycle or a shared child, either of
     /// which turns a root-to-leaf descent into an endless loop - and
-    /// each child must name its parent back. Masses must add up,
+    /// each child must name its parent back. Masses must add up, the
+    /// box of an internal node must enclose the box of each internal
+    /// child,
     /// cuts must name a real dimension and a finite value, and the
     /// reverse index must agree with the leaves: each leaf resolves
     /// through an index mapped to it, and its mass equals the number
@@ -854,36 +895,17 @@ impl<const D: usize> RandomCutTree<D> {
                     if l.mass == 0 {
                         return Err(broken(format!("leaf {:#x} has zero mass", n.raw())));
                     }
-                    if !point_live(l.point_idx) || self.leaf_index_get(l.point_idx) != Some(n) {
+                    let idx = l.point_index();
+                    if !point_live(idx) || self.leaf_index_get(idx) != Some(n) {
                         return Err(broken(format!(
-                            "leaf {:#x} resolves through point {} which is not mapped to it",
-                            n.raw(),
-                            l.point_idx
+                            "leaf {:#x} resolves through point {idx} which is not mapped to it",
+                            n.raw()
                         )));
                     }
                 }
                 NodeView::Internal(i) => {
                     reached_internal += 1;
-                    if i.cut.dim() >= D || !i.cut.value().is_finite() {
-                        return Err(broken(format!(
-                            "internal {:#x} cut ({}, {}) is not a finite cut over {D} dimension(s)",
-                            n.raw(),
-                            i.cut.dim(),
-                            i.cut.value()
-                        )));
-                    }
-                    let ordered = i
-                        .bbox
-                        .min()
-                        .iter()
-                        .zip(i.bbox.max())
-                        .all(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi);
-                    if !ordered {
-                        return Err(broken(format!(
-                            "internal {:#x} carries a non-finite or inverted bounding box",
-                            n.raw()
-                        )));
-                    }
+                    let bbox = self.validated_internal_shape(n, i.cut)?;
                     let mut children_mass = 0_u64;
                     for child in [i.left, i.right] {
                         let cv = self.store.view(child)?;
@@ -897,9 +919,16 @@ impl<const D: usize> RandomCutTree<D> {
                         children_mass = children_mass
                             .checked_add(cv.mass())
                             .ok_or_else(|| broken("mass overflows u64"))?;
+                        if child.is_internal() && !bbox.encloses(self.store.internal_bbox(child)?) {
+                            return Err(broken(format!(
+                                "internal {:#x} does not enclose the box of its child {:#x}",
+                                n.raw(),
+                                child.raw()
+                            )));
+                        }
                         stack.push(child);
                     }
-                    if children_mass != i.mass {
+                    if children_mass != u64::from(i.mass) {
                         return Err(broken(format!(
                             "internal {:#x} mass {} != children mass {children_mass}",
                             n.raw(),
@@ -920,6 +949,33 @@ impl<const D: usize> RandomCutTree<D> {
             )));
         }
         self.validate_reverse_index(&seen_leaf, point_live)
+    }
+
+    /// Checks one restored internal node on its own: a finite cut over
+    /// a real dimension and a finite, ordered bounding box. Returns the
+    /// box for the checks that compare it with the children.
+    fn validated_internal_shape(&self, n: NodeRef, cut: Cut) -> RcfResult<&BoundingBox<D>> {
+        if cut.dim() >= D || !cut.value().is_finite() {
+            return Err(broken(format!(
+                "internal {:#x} cut ({}, {}) is not a finite cut over {D} dimension(s)",
+                n.raw(),
+                cut.dim(),
+                cut.value()
+            )));
+        }
+        let bbox = self.store.internal_bbox(n)?;
+        let ordered = bbox
+            .min()
+            .iter()
+            .zip(bbox.max())
+            .all(|(lo, hi)| lo.is_finite() && hi.is_finite() && lo <= hi);
+        if !ordered {
+            return Err(broken(format!(
+                "internal {:#x} carries a non-finite or inverted bounding box",
+                n.raw()
+            )));
+        }
+        Ok(bbox)
     }
 
     /// Second half of [`Self::validate_restored`]: the reverse index
@@ -953,10 +1009,11 @@ impl<const D: usize> RandomCutTree<D> {
         }
         for (i, slot) in seen_leaf.iter().enumerate() {
             if *slot {
-                let mass = self
-                    .store
-                    .leaf(NodeRef::leaf(u32::try_from(i).unwrap_or(0)))?
-                    .mass;
+                let mass = u64::from(
+                    self.store
+                        .leaf(NodeRef::leaf(u32::try_from(i).unwrap_or(0)))?
+                        .mass,
+                );
                 if mass != mapped[i] {
                     return Err(broken(format!(
                         "leaf {i} has mass {mass} but {} point(s) map to it",
@@ -1301,6 +1358,21 @@ mod tests {
                 .unwrap_err(),
             RcfError::NaNValue
         ));
+    }
+
+    #[test]
+    fn add_refuses_a_point_index_past_32_bits() {
+        let mut t = RandomCutTree::<2>::new(4).unwrap();
+        let points: Vec<[f64; 2]> = vec![[1.0, 2.0]];
+        let mut rng = fresh_rng(0);
+        let Ok(too_big) = usize::try_from(u64::from(u32::MAX) + 1) else {
+            return;
+        };
+        assert!(matches!(
+            t.add(too_big, &points[0], &points, &mut rng).unwrap_err(),
+            RcfError::InvalidConfig(_)
+        ));
+        assert!(t.root().is_none());
     }
 
     #[test]

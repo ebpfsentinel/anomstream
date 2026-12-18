@@ -587,7 +587,7 @@ fn deterministic_under_fixed_seed() {
 }
 
 #[test]
-fn memory_estimate_within_4mb_at_default_config() {
+fn memory_estimate_within_16mb_at_default_config() {
     let mut f = ForestBuilder::<16>::new().seed(1).build().unwrap();
     for i in 0..(100 * 256) {
         #[allow(clippy::cast_precision_loss)]
@@ -595,7 +595,12 @@ fn memory_estimate_within_4mb_at_default_config() {
         f.update([v; 16]).unwrap();
     }
     let bytes = f.memory_estimate();
-    assert!(bytes < 8 * 1024 * 1024, "memory_estimate = {bytes}");
+    // The node arenas alone are 100 trees of 256 slots, each slot an
+    // internal record, its 16-dimension box, a leaf record and two
+    // free-list entries.
+    let nodes = 100 * crate::tree::NodeStore::<16>::heap_bytes_for(256);
+    assert!(bytes > nodes, "memory_estimate = {bytes}");
+    assert!(bytes < 16 * 1024 * 1024, "memory_estimate = {bytes}");
 }
 
 #[test]

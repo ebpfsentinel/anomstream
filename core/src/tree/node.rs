@@ -7,7 +7,7 @@
 //!
 //! [`NodeStore`]: crate::tree::NodeStore
 
-use crate::domain::{BoundingBox, Cut};
+use crate::domain::Cut;
 
 /// Packed reference to a tree node.
 ///
@@ -100,65 +100,215 @@ impl NodeRef {
     }
 }
 
-/// Raw internal-node record. Lives inline in the
-/// [`crate::NodeStore`] internal arena - one entry per live
-/// internal node. The bounding box is embedded inline so tree
-/// traversal stays cache-resident.
-#[derive(Debug, Clone, PartialEq)]
+/// Packed slot header: the parent of a live node, or the marker of
+/// an unused slot, in one `u32`.
+///
+/// A parent is always an internal node, so its reference never has
+/// the leaf bit set. The two values at the top of the `u32` range
+/// both carry that bit and are therefore free to mean "live, no
+/// parent" and "slot unused". Folding the liveness flag in here is
+/// what keeps a record free of an `Option` wrapper and its padding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-pub struct InternalData<const D: usize> {
+struct Link(u32);
+
+impl Link {
+    /// Live node without a parent (the root).
+    const ROOT: Self = Self(u32::MAX);
+    /// Slot holding no node.
+    const VACANT: Self = Self(u32::MAX - 1);
+
+    /// Encode an optional parent reference. The caller has checked
+    /// that the parent is an internal reference.
+    #[inline]
+    fn from_parent(parent: Option<NodeRef>) -> Self {
+        parent.map_or(Self::ROOT, |p| Self(p.raw()))
+    }
+
+    /// Decode the parent reference (`None` for the root and for an
+    /// unused slot).
+    #[inline]
+    fn parent(self) -> Option<NodeRef> {
+        if self == Self::ROOT || self == Self::VACANT {
+            None
+        } else {
+            Some(NodeRef(self.0))
+        }
+    }
+}
+
+/// Hot internal-node record: everything a descent reads to pick the
+/// next child, and nothing else. One entry per slot of the
+/// [`crate::NodeStore`] internal arena, 32 bytes with the default
+/// cut layout (24 under `packed-cut`), so two records share a cache
+/// line. The bounding box lives in a parallel array of the store
+/// ([`crate::NodeStore::internal_bbox`]) and is only loaded by the
+/// steps that need it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct InternalData {
     /// The hyperplane partitioning the subtree.
     pub cut: Cut,
-    /// Cached union bounding box of the subtree.
-    pub bbox: BoundingBox<D>,
     /// Left child (`point[cut.dim] <= cut.value`).
     pub left: NodeRef,
     /// Right child (`point[cut.dim] > cut.value`).
     pub right: NodeRef,
-    /// Parent reference (`None` only at the root).
-    pub parent: Option<NodeRef>,
-    /// Number of leaf descendants.
-    pub mass: u64,
+    /// Parent reference, or the unused-slot marker.
+    #[cfg_attr(feature = "serde", serde(rename = "parent"))]
+    link: Link,
+    /// Number of points below this node, copies included. A tree
+    /// holds at most `u32::MAX` of them: the forest caps a tree at
+    /// [`crate::config::MAX_SAMPLE_SIZE`] points, and a tree driven
+    /// directly gets a typed error past the bound.
+    pub mass: u32,
 }
 
-/// Raw leaf-node record. Lives inline in the [`crate::NodeStore`]
-/// leaf arena - one entry per live leaf. Kept small (no bounding
-/// box, no cut) so the leaf arena fits many entries per cache line.
-/// Before the v4 split the leaf arena stored the full `Node<D>`
-/// enum with its internal-variant shape, wasting ~300 bytes per
-/// leaf at `D = 16`.
+impl InternalData {
+    /// Build a live record.
+    #[inline]
+    pub(crate) fn new(
+        cut: Cut,
+        left: NodeRef,
+        right: NodeRef,
+        parent: Option<NodeRef>,
+        mass: u32,
+    ) -> Self {
+        Self {
+            cut,
+            left,
+            right,
+            link: Link::from_parent(parent),
+            mass,
+        }
+    }
+
+    /// Content of an unused slot.
+    #[inline]
+    pub(crate) fn vacant() -> Self {
+        Self {
+            cut: Cut::new(0, 0.0),
+            left: NodeRef(0),
+            right: NodeRef(0),
+            link: Link::VACANT,
+            mass: 0,
+        }
+    }
+
+    /// Whether the slot holds a node.
+    #[inline]
+    pub(crate) fn is_live(&self) -> bool {
+        self.link != Link::VACANT
+    }
+
+    /// Parent reference (`None` only at the root).
+    #[must_use]
+    #[inline]
+    pub fn parent(&self) -> Option<NodeRef> {
+        self.link.parent()
+    }
+
+    /// Replace the parent reference.
+    #[inline]
+    pub(crate) fn set_parent(&mut self, parent: Option<NodeRef>) {
+        self.link = Link::from_parent(parent);
+    }
+
+    /// The child a descent towards `point` follows.
+    #[must_use]
+    #[inline]
+    pub fn child_towards(&self, point: &[f64]) -> NodeRef {
+        if self.cut.left_of(point) {
+            self.left
+        } else {
+            self.right
+        }
+    }
+}
+
+/// Leaf-node record: 12 bytes, one entry per slot of the
+/// [`crate::NodeStore`] leaf arena. A leaf carries no bounding box
+/// and no cut, it resolves its coordinates through `point_idx`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct LeafData {
-    /// Index into the forest point store.
-    pub point_idx: usize,
-    /// Parent reference (`None` only when the tree contains a
-    /// single leaf at the root).
-    pub parent: Option<NodeRef>,
+    /// Index into the forest point store. Stored on 32 bits: the
+    /// store refuses an index that does not fit with a typed error.
+    pub point_idx: u32,
+    /// Parent reference, or the unused-slot marker.
+    #[cfg_attr(feature = "serde", serde(rename = "parent"))]
+    link: Link,
     /// Number of stored copies of this point. Always `>= 1`.
-    pub mass: u64,
+    pub mass: u32,
+}
+
+impl LeafData {
+    /// Build a live record.
+    #[inline]
+    pub(crate) fn new(point_idx: u32, parent: Option<NodeRef>, mass: u32) -> Self {
+        Self {
+            point_idx,
+            link: Link::from_parent(parent),
+            mass,
+        }
+    }
+
+    /// Content of an unused slot.
+    #[inline]
+    pub(crate) fn vacant() -> Self {
+        Self {
+            point_idx: 0,
+            link: Link::VACANT,
+            mass: 0,
+        }
+    }
+
+    /// Whether the slot holds a node.
+    #[inline]
+    pub(crate) fn is_live(&self) -> bool {
+        self.link != Link::VACANT
+    }
+
+    /// Parent reference (`None` only when the tree is a single leaf).
+    #[must_use]
+    #[inline]
+    pub fn parent(&self) -> Option<NodeRef> {
+        self.link.parent()
+    }
+
+    /// Replace the parent reference.
+    #[inline]
+    pub(crate) fn set_parent(&mut self, parent: Option<NodeRef>) {
+        self.link = Link::from_parent(parent);
+    }
+
+    /// `point_idx` widened to the index type of the point store.
+    #[must_use]
+    #[inline]
+    pub fn point_index(&self) -> usize {
+        self.point_idx as usize
+    }
 }
 
 /// Zero-copy immutable view of a tree node. Returned by
 /// [`crate::NodeStore::view`] - pattern-match to branch on
 /// internal-vs-leaf without cloning the underlying record.
 #[derive(Debug)]
-pub enum NodeView<'a, const D: usize> {
+pub enum NodeView<'a> {
     /// Reference to an internal node's record.
-    Internal(&'a InternalData<D>),
+    Internal(&'a InternalData),
     /// Reference to a leaf node's record.
     Leaf(&'a LeafData),
 }
 
-impl<const D: usize> NodeView<'_, D> {
-    /// Mass of the node (leaf count for internals, copy count for
-    /// leaves).
+impl NodeView<'_> {
+    /// Mass of the node (points below an internal node, copy count
+    /// for a leaf).
     #[must_use]
     #[inline]
     pub fn mass(&self) -> u64 {
         match self {
-            Self::Internal(i) => i.mass,
-            Self::Leaf(l) => l.mass,
+            Self::Internal(i) => u64::from(i.mass),
+            Self::Leaf(l) => u64::from(l.mass),
         }
     }
 
@@ -167,8 +317,8 @@ impl<const D: usize> NodeView<'_, D> {
     #[inline]
     pub fn parent(&self) -> Option<NodeRef> {
         match self {
-            Self::Internal(i) => i.parent,
-            Self::Leaf(l) => l.parent,
+            Self::Internal(i) => i.parent(),
+            Self::Leaf(l) => l.parent(),
         }
     }
 
@@ -190,9 +340,9 @@ impl<const D: usize> NodeView<'_, D> {
 /// Zero-copy mutable view of a tree node. Mirrors [`NodeView`] but
 /// hands out `&mut` references for in-place field updates.
 #[derive(Debug)]
-pub enum NodeViewMut<'a, const D: usize> {
+pub enum NodeViewMut<'a> {
     /// Mutable reference to an internal node's record.
-    Internal(&'a mut InternalData<D>),
+    Internal(&'a mut InternalData),
     /// Mutable reference to a leaf node's record.
     Leaf(&'a mut LeafData),
 }
@@ -234,15 +384,42 @@ mod tests {
 
     #[test]
     fn leaf_view_mass_and_parent() {
-        let data = LeafData {
-            point_idx: 0,
-            parent: Some(NodeRef::internal(5)),
-            mass: 3,
-        };
-        let view: NodeView<'_, 2> = NodeView::Leaf(&data);
+        let data = LeafData::new(0, Some(NodeRef::internal(5)), 3);
+        let view = NodeView::Leaf(&data);
         assert_eq!(view.mass(), 3);
         assert!(view.is_leaf());
         assert!(!view.is_internal());
         assert_eq!(view.parent(), Some(NodeRef::internal(5)));
+        assert_eq!(data.point_index(), 0);
+    }
+
+    #[test]
+    fn internal_record_round_trips_its_parent() {
+        let (l, r) = (NodeRef::leaf(0), NodeRef::leaf(1));
+        let mut data = InternalData::new(Cut::new(1, 0.5), l, r, None, 2);
+        assert!(data.is_live());
+        assert_eq!(data.parent(), None);
+        data.set_parent(Some(NodeRef::internal(3)));
+        assert_eq!(data.parent(), Some(NodeRef::internal(3)));
+        assert_eq!(NodeView::Internal(&data).mass(), 2);
+        assert_eq!(data.child_towards(&[0.0, 0.0]), l);
+        assert_eq!(data.child_towards(&[0.0, 1.0]), r);
+    }
+
+    #[test]
+    fn vacant_slots_are_not_live_and_name_no_parent() {
+        assert!(!InternalData::vacant().is_live());
+        assert!(!LeafData::vacant().is_live());
+        assert_eq!(InternalData::vacant().parent(), None);
+        assert_eq!(LeafData::vacant().parent(), None);
+    }
+
+    #[test]
+    fn records_stay_compact() {
+        assert_eq!(core::mem::size_of::<LeafData>(), 12);
+        #[cfg(not(feature = "packed-cut"))]
+        assert_eq!(core::mem::size_of::<InternalData>(), 32);
+        #[cfg(feature = "packed-cut")]
+        assert_eq!(core::mem::size_of::<InternalData>(), 24);
     }
 }

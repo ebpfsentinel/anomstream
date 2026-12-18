@@ -75,6 +75,40 @@ fn arena_shorter_than_capacity_is_refused() {
 }
 
 #[test]
+fn box_array_shorter_than_capacity_is_refused() {
+    let mut v = snapshot();
+    tree0(&mut v)["store"]["boxes"]
+        .as_array_mut()
+        .unwrap()
+        .pop();
+    assert_refused(&v, "arenas");
+}
+
+#[test]
+fn live_slot_marked_unused_is_refused() {
+    let mut v = snapshot();
+    // `u32::MAX - 1` in the parent field is the unused-slot marker.
+    tree0(&mut v)["store"]["leaves"][2]["parent"] = 4_294_967_294_u64.into();
+    assert_refused(&v, "empty slot");
+}
+
+#[test]
+fn leaf_named_as_a_parent_is_refused() {
+    let mut v = snapshot();
+    tree0(&mut v)["store"]["leaves"][0]["parent"] = 2_147_483_650_u64.into();
+    assert_refused(&v, "parent");
+}
+
+#[test]
+fn box_not_enclosing_its_child_box_is_refused() {
+    let mut v = snapshot();
+    // The root (internal 1) spans the three points on dimension 0,
+    // its internal child spans two of them and so reaches 1.0 or more.
+    tree0(&mut v)["store"]["boxes"][1]["max"][0] = 0.5.into();
+    assert_refused(&v, "enclose");
+}
+
+#[test]
 fn free_list_naming_a_live_slot_is_refused() {
     let mut v = snapshot();
     tree0(&mut v)["store"]["leaf_free"] = serde_json::json!([3, 0]);

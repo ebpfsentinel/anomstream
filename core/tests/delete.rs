@@ -190,7 +190,7 @@ fn deleting_the_representative_of_a_duplicate_leaf_keeps_the_leaf_on_a_live_poin
             panic!("leaf_of returned an internal node");
         };
         assert_eq!(
-            f.point_store().point(data.point_idx).copied(),
+            f.point_store().point(data.point_index()).copied(),
             Some([3.5, 3.5]),
             "leaf must resolve to the surviving duplicate"
         );

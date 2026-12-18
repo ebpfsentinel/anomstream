@@ -44,8 +44,8 @@
 //! principle drive an out-of-memory or stack-overflow condition.
 //!
 //! The current [`RandomCutForest`] / [`ThresholdedForest`] schema is
-//! arena-backed (flat `Vec<InternalData>` / `Vec<LeafData>`, no
-//! recursive type nesting) so the recursion-depth attack surface is
+//! arena-backed (flat `Vec<InternalData>` / `Vec<BoundingBox>` /
+//! `Vec<LeafData>`, no recursive type nesting) so the recursion-depth attack surface is
 //! limited in practice - but pretending the format is hostile-input-
 //! safe would be wrong. Defence-in-depth measures shipped here:
 //!
@@ -107,7 +107,11 @@ const PACKED_CUT_OFFSET: u32 = PACKED_CUT_VERSION_FLAG;
 const PACKED_CUT_OFFSET: u32 = 0;
 
 /// Persistence format version for [`RandomCutForest`]. Bump on any
-/// breaking layout change. Version `4` splits the `NodeStore` arenas
+/// breaking layout change. Version `5` stores an internal node as a
+/// compact record plus a bounding box in a parallel array, marks an
+/// unused slot in the record itself and holds masses and point
+/// indices on 32 bits; a version `4` payload is refused with
+/// [`RcfError::IncompatibleVersion`]. Version `4` split the `NodeStore` arenas
 /// into typed `InternalData` / `LeafData` records (saves ~90 % on
 /// leaf-arena memory at `D = 16`); version `3` added the per-point
 /// timestamp side-map used by [`RandomCutForest::update_at`] /
@@ -117,16 +121,19 @@ const PACKED_CUT_OFFSET: u32 = 0;
 ///
 /// Under the `packed-cut` feature [`PACKED_CUT_VERSION_FLAG`] is OR-ed
 /// in so packed and default snapshots cannot be cross-loaded.
-pub const PERSISTENCE_VERSION: u32 = 4 | PACKED_CUT_OFFSET;
+pub const PERSISTENCE_VERSION: u32 = 5 | PACKED_CUT_OFFSET;
 
 /// Persistence format version for [`ThresholdedForest`]. Distinct
 /// from [`PERSISTENCE_VERSION`] because the threshold envelope carries
 /// additional state (EMA stats, threshold config) that evolves on its
 /// own cadence. Version `4` inherits the forest's typed-arena bump.
+/// Version `5` adds the anomaly-learning policy to the threshold
+/// config and the withheld-run counter to the detector state, and
+/// carries the forest's version `5` node layout.
 ///
 /// Carries [`PACKED_CUT_VERSION_FLAG`] under `packed-cut` for the same
 /// cross-load guard as [`PERSISTENCE_VERSION`].
-pub const THRESHOLDED_PERSISTENCE_VERSION: u32 = 4 | PACKED_CUT_OFFSET;
+pub const THRESHOLDED_PERSISTENCE_VERSION: u32 = 5 | PACKED_CUT_OFFSET;
 
 /// Number of bytes reserved for the version prefix.
 pub const VERSION_PREFIX_BYTES: usize = 4;

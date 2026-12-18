@@ -130,7 +130,10 @@ machine, so they are not current figures.
   `attribution` separately (one traversal, `34/57 ≈ 0.60`).
 - Fused bbox SIMD kernel (`total_probability_of_cut`) saves one
   `min`/`max` pass per internal node.
-- Leaf arena is typed: ~40 B per slot.
+- Node arenas are typed and split: a leaf is 12 B, an internal node a
+  32 B record (cut, children, parent, mass) plus a `16 × D` B bounding
+  box held in a parallel array, so a descent that follows the cuts
+  reads two records per cache line and no box.
 
 Across shapes:
 
@@ -402,7 +405,10 @@ other group had mutated its forests, it read 72 µs.
 | `to_bytes` `(100, 256, D=16)`   | 2.59 ms |
 | `from_bytes` `(100, 256, D=16)` | 3.16 ms |
 
-2.6 MB postcard payload; tree rehydration dominates deserialise.
+Measured on persistence format version 4, 2.6 MB postcard payload;
+tree rehydration dominated deserialise. Version 5 writes every arena
+slot in full, unused ones included, so both the timings and the payload
+size are to be re-measured.
 
 ---
 
