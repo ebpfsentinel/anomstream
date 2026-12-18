@@ -14,7 +14,7 @@ On the [reference hardware](#reference-hardware), forest of 100 trees,
 | Score one point                      | **22 µs**                                               |
 | Learn one point                      | **26 µs**                                               |
 | Score and explain in one walk        | **34 µs**, ~40 % less than the two calls apart          |
-| NAB `realKnownCause`, `score_codisp` | ROC-AUC **0.776** (AWS Java 0.757, rrcf 0.748)          |
+| NAB `realKnownCause`, `score`        | ROC-AUC **0.823** (AWS Java 0.757, rrcf 0.748)          |
 | TSB-AD-M, `score_codisp`             | ROC-AUC **0.768** on 192 of 200 series (AWS Java 0.753) |
 
 Read these as orders of magnitude for this machine; the
@@ -206,10 +206,10 @@ Parallel `score_many` vs serial loop (`D=16`):
 | 4096  | 16.8 ms      | 134 ms  | 8.0×    |
 
 Speedup stays at 5-8× on 14 cores - past L3 the per-probe working set
-thrashes L1/L2 and workers contend on the LLC→DRAM channel.
+thrashes L1/L2 and workers contend on the LLC-to-DRAM channel.
 
 **Codisp variants** - probe-based (`score_codisp_many`) pre-inserts
-probes, shares the leaf→root walk, fans out across trees:
+probes, shares the leaf-to-root walk, fans out across trees:
 
 | Batch K | `score_codisp_many` | `score_codisp` loop | Speedup |
 | ------- | ------------------- | ------------------- | ------- |
@@ -253,7 +253,7 @@ Single probe, `score_early_term`:
 | threshold=0.02 (tight)                  | 29 µs   |
 | threshold=0.20 (loose, stops ~20 trees) | 4.40 µs |
 
-Loose threshold → **7.3×** on baseline-dominated traffic; a tight
+Loose threshold gives **7.3×** on baseline-dominated traffic; a tight
 threshold rarely short-circuits and stays close to a full `score`.
 
 ### Delete
@@ -281,7 +281,7 @@ dims) was tried and dropped: the sort costs more than the cache gain
 ### Packed cut (`u8` dim + `f32` value) - shipped, opt-in
 
 Feature `packed-cut` (off by default) halves the per-internal-node cut
-footprint (16 B → 8 B) for tighter L1 fit; caps `D ≤ 256` and quantises
+footprint (16 B to 8 B) for tighter L1 fit; caps `D ≤ 256` and quantises
 the cut coordinate to `f32`.
 
 - `f32` rounding can push a value sampled in `[lo, hi)` onto `hi` and
@@ -360,7 +360,7 @@ other group had mutated its forests, it read 72 µs.
 | `bootstrap` 4096 pts, `(50, 128)`            | 39.9 ms |
 
 - `forensic_baseline` ≈ `O(live_points × D)` Welford sweep - linear in
-  `sample_size`, ~1.2× over D 4→16.
+  `sample_size`, ~1.2× from D 4 to 16.
 - `group_scores` ≈ attribution + O(D) post-reduce.
 - `attribution_stability` ≈ 1.3× attribution; `score_with_confidence`
   ≈ 1.1× score (non-parallel - needs per-tree outputs in order).
@@ -493,7 +493,7 @@ Each tenant `D=4` / `(50, 64)`, warmed 128 samples:
 | 128 | 98 µs               | 397 µs                 | 1.08 µs             |
 | 512 | 558 µs              | 2.29 ms                | 4.77 µs             |
 
-`N=32→512` (16×): `similarity_matrix` (O(N²) parallel) ~16×,
+`N` from 32 to 512 (16×): `similarity_matrix` (O(N²) parallel) ~16×,
 `score_across_tenants` (O(N)) 21×, `most_similar_top5` (O(N·log k)) 16×
 
 - rayon hides the quadratic until core saturation.
@@ -572,46 +572,49 @@ region, STOMP gives the exact discord inside it.
 
 ### NAB `realKnownCause`
 
-Same embedding pipeline (32-lag → warm-phase z-score → EMA α=0.02), 15 %
+Same embedding pipeline (32-lag, warm-phase z-score, EMA α=0.02), 15 %
 warm, 100 trees × 256 sample. Three scoring APIs:
 
 | File                                   | `score()` | `score_codisp()` | `…_stateless()` | rrcf  | AWS Java  |
 | -------------------------------------- | --------- | ---------------- | --------------- | ----- | --------- |
-| `ambient_temperature_system_failure`   | **0.813** | **0.813**        | 0.793           | 0.734 | 0.786     |
-| `cpu_utilization_asg_misconfiguration` | 0.953     | **0.969**        | 0.963           | 0.849 | 0.906     |
-| `ec2_request_latency_system_failure`   | **0.709** | 0.706            | 0.621           | 0.481 | 0.482     |
-| `machine_temperature_system_failure`   | 0.578     | **0.817**        | 0.815           | 0.880 | 0.883     |
-| `nyc_taxi`                             | **0.698** | 0.636            | 0.623           | 0.571 | 0.540     |
-| `rogue_agent_key_hold`                 | 0.145     | 0.198            | 0.181           | 0.535 | **0.633** |
-| `rogue_agent_key_updown`               | **0.633** | 0.579            | 0.563           | 0.657 | 0.542     |
-| **weighted aggregate**                 | 0.719     | **0.776**        | 0.763           | 0.748 | 0.757     |
+| `ambient_temperature_system_failure`   | 0.805     | **0.813**        | 0.793           | 0.734 | 0.786     |
+| `cpu_utilization_asg_misconfiguration` | **0.976** | 0.969            | 0.963           | 0.849 | 0.906     |
+| `ec2_request_latency_system_failure`   | 0.684     | **0.706**        | 0.621           | 0.481 | 0.482     |
+| `machine_temperature_system_failure`   | **0.933** | 0.817            | 0.815           | 0.880 | 0.883     |
+| `nyc_taxi`                             | **0.647** | 0.636            | 0.623           | 0.571 | 0.540     |
+| `rogue_agent_key_hold`                 | **0.797** | 0.198            | 0.181           | 0.535 | 0.633     |
+| `rogue_agent_key_updown`               | 0.501     | 0.579            | 0.563           | **0.657** | 0.542     |
+| **weighted aggregate**                 | **0.823** | 0.776            | 0.763           | 0.748 | 0.757     |
 
-`score_codisp()` (0.776) leads both rrcf (0.748) and AWS Java (0.757);
-stateless (0.763) preserves the frozen baseline and runs 12× faster.
-`core/tests/nab.rs` pins the aggregate floor at 0.70.
+`score()` (0.823) leads `score_codisp()` (0.776), AWS Java (0.757) and
+rrcf (0.748); stateless codisp (0.763) costs no reservoir mutation.
+`core/tests/nab.rs` pins the `score()` floor at 0.80 and the two codisp
+floors at 0.70.
 
 **Ablation** (`core/examples/nab_ablation.rs`, same corpus):
 
 | Config                                  | Aggregate AUC |
 | --------------------------------------- | ------------- |
-| baseline (lag=8, raw score)             | 0.615         |
-| lag=32                                  | 0.665         |
-| lag=32 + diff                           | 0.640         |
-| lag=32 + zscore                         | 0.683         |
-| lag=32 + zscore + smooth(0.05)          | 0.718         |
-| **lag=32 + zscore + smooth(0.02)**      | **0.719**     |
-| trcf-online D=32                        | 0.320         |
-| probe-score D=8 (naive hack)            | 0.330         |
+| baseline (lag=8, raw score)             | 0.757         |
+| lag=32                                  | 0.797         |
+| lag=32 + diff                           | 0.587         |
+| lag=32 + zscore                         | 0.798         |
+| lag=32 + zscore + smooth(0.05)          | 0.827         |
+| **lag=32 + zscore + smooth(0.02)**      | **0.823**     |
+| trcf-online D=32                        | 0.322         |
+| probe-score D=8 (naive hack)            | 0.757         |
 | **codisp D=32 + zscore + smooth(0.02)** | **0.776**     |
 
-- Longer embedding (+0.050) and warm-phase z-score (+0.018) help; RCF cuts
-  are range-weighted, so un-normalised dims let one channel dominate.
-- EMA smoothing (α≈0.02, half-life ~35) cuts noise (+0.036).
+- Longer embedding helps (+0.040). Warm-phase z-score is neutral on
+  `score()` here (+0.001) and worth +0.013 on codisp; RCF cuts are
+  range-weighted, so un-normalised dims let one channel dominate.
+- EMA smoothing (α between 0.02 and 0.05, half-life 14 to 35) cuts
+  noise (+0.025).
 - Differencing regresses - NAB's signal is in absolute values.
-- TRCF-online collapses (0.72 → 0.32): the EMA threshold adapts up during
+- TRCF-online collapses (0.80 to 0.32): the EMA threshold adapts up during
   multi-day windows. Frozen baseline is correct for NAB.
-- The naive `update→score→delete` hack (0.330) ranks the just-inserted
-  probe as seen; proper codisp walks leaf→root then deletes.
+- The naive update, score, delete hack gains nothing over the bare
+  baseline (0.757 both); proper codisp walks leaf to root then deletes.
 
 ### TSB-AD-M (multivariate)
 
@@ -623,31 +626,32 @@ weighted by positive count:
 
 | Source dataset         | Files             | `score()` | `score_codisp()` | `…_stateless()` | AWS Java  |
 | ---------------------- | ----------------- | --------- | ---------------- | --------------- | --------- |
-| Genesis                | 1                 | 0.968     | **0.991**        | **0.994**       | 0.982     |
+| Genesis                | 1                 | 0.971     | 0.991            | **0.994**       | 0.982     |
 | SMAP                   | 27                | 0.803     | **0.823**        | 0.716           | 0.805     |
-| SMD                    | 22                | 0.618     | **0.760**        | 0.752           | 0.806     |
-| MSL                    | 16                | **0.705** | 0.746            | 0.599           | 0.762     |
-| SVDB                   | 31                | 0.692     | 0.737            | **0.779**       | 0.757     |
-| LTDB                   | 5                 | 0.601     | 0.755            | **0.758**       | 0.755     |
-| Exathlon               | 27                | 0.491     | 0.894            | **0.996**       | 0.865     |
-| MITDB                  | 13                | 0.597     | **0.678**        | 0.603           | 0.660     |
-| PSM                    | 1                 | 0.608     | 0.595            | **0.613**       | 0.611     |
-| CATSv2                 | 6                 | **0.580** | 0.547            | 0.496           | 0.547     |
-| CreditCard             | 1                 | 0.589     | 0.679            | 0.658           | **0.693** |
-| Daphnet                | 1                 | 0.309     | 0.885            | **0.926**       | 0.944     |
-| GECCO                  | 1                 | 0.412     | 0.523            | **0.753**       | 0.594     |
-| GHL                    | 25                | 0.454     | 0.461            | **0.570**       | 0.419     |
+| SMD                    | 22                | **0.811** | 0.760            | 0.752           | 0.806     |
+| MSL                    | 16                | **0.764** | 0.746            | 0.599           | 0.762     |
+| SVDB                   | 31                | **0.787** | 0.737            | 0.779           | 0.757     |
+| LTDB                   | 5                 | 0.756     | 0.755            | **0.758**       | 0.755     |
+| Exathlon               | 27                | 0.765     | 0.894            | **0.996**       | 0.865     |
+| MITDB                  | 13                | 0.624     | **0.678**        | 0.609           | 0.660     |
+| PSM                    | 1                 | **0.631** | 0.595            | 0.613           | 0.611     |
+| CATSv2                 | 6                 | 0.542     | **0.547**        | 0.496           | **0.547** |
+| CreditCard             | 1                 | **0.700** | 0.679            | 0.658           | 0.693     |
+| Daphnet                | 1                 | **0.945** | 0.885            | 0.926           | 0.944     |
+| GECCO                  | 1                 | 0.625     | 0.523            | **0.753**       | 0.594     |
+| GHL                    | 25                | 0.414     | 0.461            | **0.572**       | 0.419     |
 | OPPORTUNITY            | 8 (skipped D=248) | -         | -                | -               | 0.298     |
-| SWaT                   | 2                 | 0.282     | **0.825**        | 0.715           | 0.825     |
-| TAO                    | 13                | 0.451     | 0.453            | **0.487**       | 0.471     |
-| **aggregate weighted** | **192 / 200**     | 0.583     | **0.768**        | 0.751           | 0.753     |
+| SWaT                   | 2                 | **0.831** | 0.825            | 0.659           | 0.825     |
+| TAO                    | 13                | 0.470     | 0.453            | **0.487**       | 0.471     |
+| **aggregate weighted** | **192 / 200**     | 0.716     | **0.768**        | 0.749           | 0.753     |
 
-- `score()` - isolation depth, rayon-parallel, full scan; the hot-path
-  API. Floor pinned at 0.55 (regression guard, not a quality claim).
+- `score()` - expected inverse depth, rayon-parallel, full scan; the
+  hot-path API, **0.716**. Floor pinned at 0.68 (regression guard, not a
+  quality claim).
 - `score_codisp()` - probe-based, stride-capped to 50 k eval rows/file;
   leads aggregate **0.768** vs AWS Java 0.753.
 - `score_codisp_stateless()` - no mutation, full eval stream, preserves
-  the frozen baseline at scale; **0.751**, 0.002 below AWS Java.
+  the frozen baseline at scale; **0.749**, 0.004 below AWS Java.
 
 Caveats: this is point-wise ROC-AUC; the official leaderboard ranks on
 **VUS-PR** (now in-crate, `core/examples/tsb_ad_m_eval.rs`). RCF is classical -
@@ -676,7 +680,7 @@ run, the 5-seed row is the mean the ratios below are computed from.
   outside the 5-7 % noise floor.
 - **Scores (fast path)**: sklearn edges `score()` by 8 % (~3σ); rrcf
   trails ~25 %, AWS Java ~14×.
-- **Scores (codisp)**: mutating per probe → ~8 k/s, ~25× slower than
+- **Scores (codisp)**: mutating per probe, ~8 k/s, ~25× slower than
   `score()`; matches AWS Java / rrcf semantics - SOC triage, not hot path.
 - **AUC**: identical within precision (0.992 rrcf, 1.000 others).
 
