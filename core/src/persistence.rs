@@ -132,7 +132,8 @@ pub const VERSION_PREFIX_BYTES: usize = 4;
 pub const MAX_DESERIALIZE_BYTES: usize = 256 * 1024 * 1024;
 
 /// Default upper bound on `serde_json` payload size accepted by
-/// [`RandomCutForest::from_json`] / [`ThresholdedForest::from_json`].
+/// `RandomCutForest::from_json` / `ThresholdedForest::from_json`
+/// (both behind the `serde_json` feature, hence no link here).
 /// JSON encodings are roughly 4× the binary equivalent (utf-8 floats,
 /// field-name overhead) so the cap is correspondingly larger.
 pub const MAX_JSON_BYTES: usize = 1024 * 1024 * 1024;
