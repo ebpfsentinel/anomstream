@@ -184,7 +184,7 @@ impl<const D: usize> SageEstimator<D> {
 
     /// Variant of [`Self::explain`] that draws permutations from
     /// `seed` rather than the estimator's stored
-    /// [`Self::seed`]. Use to defeat cross-call permutation
+    /// `seed`. Use to defeat cross-call permutation
     /// predictability when downstream consumers can read the
     /// per-permutation traces or correlate explanations across
     /// requests - pass a CSPRNG-derived `u64` per call (e.g.

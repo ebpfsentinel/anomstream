@@ -6,12 +6,12 @@
 //!
 //! - [`calibrator`] - Platt probability calibration (batch +
 //!   online SGD)
-//! - [`sage`] - SAGE Shapley attribution via permutation sampling
+//! - `sage` - SAGE Shapley attribution via permutation sampling
 //! - [`alert_cluster`] - cosine-similarity alert dedup over a
 //!   sliding window
-//! - [`lsh_cluster`] - LSH-based alert dedup for MSSP-volume
+//! - `lsh_cluster` - LSH-based alert dedup for MSSP-volume
 //!   streams
-//! - [`feedback`] - bounded ledger of analyst labels +
+//! - `feedback` - bounded ledger of analyst labels +
 //!   Gaussian-kernel score adjustment (Das et al. 2017)
 //! - [`audit`] - serialisable [`audit::AlertRecord`] envelope
 //!   packaging every analytic output for SIEM / WORM export

@@ -18,7 +18,7 @@
 //! require the trail itself to be tamper-evident.
 //!
 //! Enable the **`audit-integrity`** feature and feed each record
-//! through [`crate::audit_chain::AuditChain`] to wrap it in an
+//! through `audit_chain::AuditChain` to wrap it in an
 //! HMAC-SHA256-chained envelope that detects post-write
 //! tampering, deletion, and reordering. Without that feature the
 //! re-export remains a faithful structured log - useful for
