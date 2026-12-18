@@ -721,39 +721,32 @@ impl<const D: usize> RandomCutTree<D> {
         let Some(root) = self.root else {
             return Err(RcfError::EmptyForest);
         };
-        self.traverse_inner(root, point, 0, &mut visitor)?;
-        Ok(visitor.result())
-    }
-
-    /// Recursive helper for [`traverse`](Self::traverse).
-    fn traverse_inner<V: Visitor<D>>(
-        &self,
-        n: NodeRef,
-        point: &[f64],
-        depth: usize,
-        visitor: &mut V,
-    ) -> RcfResult<()> {
-        match self.store.view(n)? {
-            NodeView::Leaf(l) => {
-                visitor.accept_leaf(depth, l.mass, l.point_idx);
-                Ok(())
-            }
-            NodeView::Internal(i) => {
-                if visitor.needs_per_dim_prob() {
-                    let (prob, per_dim) = i.bbox.probability_of_cut(point)?;
-                    visitor.accept_internal(depth, i.mass, &i.cut, &i.bbox, prob, &per_dim);
-                } else {
-                    let prob = i.bbox.total_probability_of_cut(point)?;
-                    visitor.accept_internal(depth, i.mass, &i.cut, &i.bbox, prob, &[]);
+        let mut node = root;
+        let mut depth = 0_usize;
+        loop {
+            match self.store.view(node)? {
+                NodeView::Leaf(l) => {
+                    visitor.accept_leaf(depth, l.mass, l.point_idx);
+                    break;
                 }
-                let next = if i.cut.left_of(point) {
-                    i.left
-                } else {
-                    i.right
-                };
-                self.traverse_inner(next, point, depth + 1, visitor)
+                NodeView::Internal(i) => {
+                    if visitor.needs_per_dim_prob() {
+                        let (prob, per_dim) = i.bbox.probability_of_cut(point)?;
+                        visitor.accept_internal(depth, i.mass, &i.cut, &i.bbox, prob, &per_dim);
+                    } else {
+                        let prob = i.bbox.total_probability_of_cut(point)?;
+                        visitor.accept_internal(depth, i.mass, &i.cut, &i.bbox, prob, &[]);
+                    }
+                    node = if i.cut.left_of(point) {
+                        i.left
+                    } else {
+                        i.right
+                    };
+                    depth += 1;
+                }
             }
         }
+        Ok(visitor.result())
     }
 }
 
