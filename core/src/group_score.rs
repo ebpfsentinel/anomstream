@@ -13,7 +13,7 @@
 //! once, at detector-build time, and query a decomposed
 //! [`GroupScores`] on every `group_scores` call - available on
 //! [`crate::RandomCutForest`], [`crate::ThresholdedForest`], and
-//! [`crate::TenantForestPool`]. The decomposition is a pure sum of
+//! `TenantForestPool`. The decomposition is a pure sum of
 //! per-dim contributions, so
 //! `sum(group_scores) = DiVector::total()` when the groups
 //! partition every dimension (no overlap, no gap).

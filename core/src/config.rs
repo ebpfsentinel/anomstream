@@ -100,7 +100,7 @@ pub struct RcfConfig {
     /// Optional dedicated rayon thread pool size for the `parallel`
     /// cargo feature. `None` means "use rayon's global pool"
     /// (configurable via the `RAYON_NUM_THREADS` env var). `Some(n)`
-    /// builds a per-forest [`rayon::ThreadPool`] of `n` workers so
+    /// builds a per-forest `rayon::ThreadPool` of `n` workers so
     /// callers can isolate this forest from the rest of the
     /// application's rayon workload. Ignored without `parallel`.
     pub num_threads: Option<usize>,

@@ -425,7 +425,7 @@ impl<const D: usize> RandomCutForest<D> {
     /// reservoir mutation) and rayon fans out across probes on top
     /// of the per-tree parallelism inside each call.
     ///
-    /// This is the P2 fix for [`Self::score_codisp_many`]'s
+    /// This is the P2 fix for `score_codisp_many`'s
     /// large-batch failure: the mutating batched variant hits
     /// `EmptyForest` on batches larger than `sample_size` because
     /// pre-inserted probes saturate the reservoir. The stateless

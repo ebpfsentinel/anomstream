@@ -20,7 +20,7 @@
 //!   push the pool past `capacity`.
 //! - **Inspection / migration**: [`TenantForestPool::iter`] and
 //!   [`TenantForestPool::iter_mut`] walk every live tenant; combine
-//!   with [`ThresholdedForest::to_path`] to checkpoint the whole
+//!   with `ThresholdedForest::to_path` to checkpoint the whole
 //!   pool to disk.
 //!
 //! # Thread safety

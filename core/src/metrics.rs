@@ -23,7 +23,7 @@
 //!
 //! Every detector exposes a consuming builder method
 //! `.with_metrics_sink(Arc<dyn MetricsSink>)` that installs a sink.
-//! For [`crate::TenantForestPool`] the sink applies to the pool
+//! For `TenantForestPool` the sink applies to the pool
 //! itself (tenant evictions, resident count); per-tenant detectors
 //! inherit nothing automatically - callers who want per-tenant
 //! observability should install a sink on each detector through the
@@ -243,12 +243,12 @@ pub mod names {
     /// that short-circuited (walked fewer than `num_trees`). Pair
     /// with the call site's total to derive the early-stop ratio.
     pub const EARLY_TERM_STOPPED_TOTAL: &str = "rcf_early_term_stopped_total";
-    /// Counter: every [`crate::TenantForestPool`] eviction (LRU + TTL
+    /// Counter: every `TenantForestPool` eviction (LRU + TTL
     /// paths combined). Pair with [`TENANT_IDLE_EVICTIONS_TOTAL`] to
     /// derive the pressure-driven share.
     pub const TENANT_EVICTIONS_TOTAL: &str = "rcf_tenant_evictions_total";
     /// Counter: idle / TTL-driven evictions from
-    /// [`crate::TenantForestPool::evict_idle`]. Subset of
+    /// `TenantForestPool::evict_idle`. Subset of
     /// [`TENANT_EVICTIONS_TOTAL`].
     pub const TENANT_IDLE_EVICTIONS_TOTAL: &str = "rcf_tenant_idle_evictions_total";
     /// Counter: pool-factory invocations - a fresh tenant entered
@@ -289,10 +289,10 @@ pub mod names {
     /// warmup progress of a fresh detector.
     pub const OBSERVATIONS_SEEN: &str = "rcf_observations_seen";
     /// Gauge: number of tenants resident in a
-    /// [`crate::TenantForestPool`] after each public op.
+    /// `TenantForestPool` after each public op.
     pub const TENANTS_RESIDENT: &str = "rcf_tenants_resident";
     /// Gauge: configured tenant capacity of a
-    /// [`crate::TenantForestPool`]. Static after construction but
+    /// `TenantForestPool`. Static after construction but
     /// dashboards benefit from being able to chart
     /// `TENANTS_RESIDENT / TENANT_CAPACITY` pressure ratios.
     pub const TENANT_CAPACITY: &str = "rcf_tenant_capacity";
@@ -338,9 +338,9 @@ pub mod names {
 
     // --- drift_aware ---------------------------------------------
 
-    /// Counter: [`crate::DriftAwareForest`] shadow → primary swaps.
+    /// Counter: `DriftAwareForest` shadow to primary swaps.
     pub const DRIFT_AWARE_SWAPS_TOTAL: &str = "rcf_drift_aware_swaps_total";
-    /// Counter: [`crate::DriftAwareForest::on_drift`] calls that
+    /// Counter: `DriftAwareForest::on_drift` calls that
     /// actually spawned a shadow (not gated out by
     /// `min_primary_age` or in-flight shadow).
     pub const DRIFT_AWARE_ON_DRIFT_TOTAL: &str = "rcf_drift_aware_on_drift_total";
@@ -350,9 +350,9 @@ pub mod names {
     // --- adwin ---------------------------------------------------
 
     /// Counter: finite values folded into an
-    /// [`crate::AdwinDetector::update`] window.
+    /// `AdwinDetector::update` window.
     pub const ADWIN_OBSERVED_TOTAL: &str = "rcf_adwin_observed_total";
-    /// Counter: [`crate::AdwinDetector::update`] calls that
+    /// Counter: `AdwinDetector::update` calls that
     /// detected drift and shrank the window.
     pub const ADWIN_DRIFT_FIRES_TOTAL: &str = "rcf_adwin_drift_fires_total";
 
@@ -382,7 +382,7 @@ pub mod names {
     // --- univariate_spot -----------------------------------------
 
     /// Counter: every finite value folded via
-    /// [`crate::PotDetector::record`].
+    /// `PotDetector::record`.
     pub const SPOT_OBSERVATIONS_TOTAL: &str = "rcf_spot_observations_total";
     /// Counter: peaks accumulated above the SPOT/DSPOT threshold `u`.
     pub const SPOT_PEAKS_TOTAL: &str = "rcf_spot_peaks_total";

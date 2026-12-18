@@ -64,8 +64,8 @@
 //!   leaves, and refcounts equal to the number of trees sampling
 //!   each point. A payload that decodes but could never have been
 //!   produced by this library is refused with
-//!   [`RcfError::DeserializationFailed`] instead of panicking or
-//!   looping on the first score.
+//!   [`DeserializationFailed`](crate::RcfError::DeserializationFailed)
+//!   instead of panicking or looping on the first score.
 //!
 //! For checkpoints sourced from outside the process boundary
 //! (network sync, multi-tenant restore endpoints, partner-supplied
@@ -93,7 +93,8 @@ use crate::thresholded::ThresholdedForest;
 /// `packed-cut` feature. A packed-cut build narrows the on-disk `Cut`
 /// representation (`u8` dim + `f32` value) so its payload is wire-
 /// incompatible with a default build; flipping this bit makes either
-/// build reject the other's snapshot with [`RcfError::IncompatibleVersion`]
+/// build reject the other's snapshot with
+/// [`IncompatibleVersion`](crate::RcfError::IncompatibleVersion)
 /// instead of silently misparsing the narrowed cut bytes.
 pub const PACKED_CUT_VERSION_FLAG: u32 = 0x8000_0000;
 
@@ -131,12 +132,12 @@ pub const THRESHOLDED_PERSISTENCE_VERSION: u32 = 4 | PACKED_CUT_OFFSET;
 pub const VERSION_PREFIX_BYTES: usize = 4;
 
 /// Default upper bound on `postcard` payload size accepted by
-/// [`RandomCutForest::from_bytes`] / [`ThresholdedForest::from_bytes`].
+/// `RandomCutForest::from_bytes` / `ThresholdedForest::from_bytes`.
 /// Sized for a typical `D` ≤ 64, `num_trees` ≤ 1000, `sample_size` ≤ 2048
 /// deployment with comfortable headroom; larger workloads (high-`D`
 /// detectors with extensive arenas) call the
-/// [`RandomCutForest::from_bytes_with_max_size`] /
-/// [`ThresholdedForest::from_bytes_with_max_size`] variants and pass
+/// `RandomCutForest::from_bytes_with_max_size` /
+/// `ThresholdedForest::from_bytes_with_max_size` variants and pass
 /// an explicit cap.
 pub const MAX_DESERIALIZE_BYTES: usize = 256 * 1024 * 1024;
 

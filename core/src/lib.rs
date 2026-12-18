@@ -87,7 +87,7 @@
 //! | Module | Purpose |
 //! |---|---|
 //! | [`online_stats`] | Welford streaming mean + variance |
-//! | [`count_min_sketch`] | Probabilistic frequency sketch (`std`-gated) |
+//! | `count_min_sketch` | Probabilistic frequency sketch (`std`-gated) |
 //! | [`normalize`] | `MinMax` / `ZScore` / `None` per-feature transforms |
 //! | [`per_feature_ewma`] | Parallel univariate EWMA z-score detector |
 //! | [`per_feature_cusum`] | Parallel two-sided CUSUM change-point detector |

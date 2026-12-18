@@ -12,7 +12,7 @@
 //! Kafka topic, S3 parquet dump…) before going live.
 //!
 //! [`RandomCutForest::bootstrap`], [`ThresholdedForest::bootstrap`]
-//! and [`crate::TenantForestPool::bootstrap`] accept any
+//! and `TenantForestPool::bootstrap` accept any
 //! [`IntoIterator`] of `[f64; D]` points and ingest them through the
 //! normal `update` / `process` path, returning a [`BootstrapReport`]
 //! so the caller can confirm the detector is hot (observations past
