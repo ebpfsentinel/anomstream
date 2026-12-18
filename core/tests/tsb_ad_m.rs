@@ -457,8 +457,8 @@ fn tsb_ad_m_aggregate_auc_above_floor() {
     // Floor is a regression guard on the current pipeline. Adjust
     // only alongside a commit message explaining the detector change.
     assert!(
-        overall_auc > 0.55,
-        "aggregate weighted AUC = {overall_auc:.3} below floor 0.55"
+        overall_auc > 0.68,
+        "aggregate weighted AUC = {overall_auc:.3} below floor 0.68"
     );
 }
 
