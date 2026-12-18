@@ -1,7 +1,10 @@
 //! Unit tests of the forest aggregate.
 
+#[cfg(feature = "parallel")]
+use super::fanout::codisp_fan_out_pays;
 use super::*;
 use crate::config::ForestBuilder;
+use crate::visitor::ScalarScoreVisitor;
 use rand::RngExt;
 
 fn small_forest() -> RandomCutForest<2> {
