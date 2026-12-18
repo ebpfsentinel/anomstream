@@ -62,12 +62,14 @@ fn distribution_shift_flagged_then_normalised() {
         "drift not absorbed: initial_b={initial_b}, final_b={final_b}"
     );
 
-    // Cluster A is now the historical anomaly - verify it scores
-    // higher than cluster B at the new equilibrium.
+    // Without time decay the reservoir is a uniform sample of the
+    // whole stream, so it holds both clusters and neither is an
+    // anomaly any more: the origin scores like the new cluster, far
+    // below what the unseen cluster scored before the shift.
     let probe_a: [f64; 2] = [0.0, 0.0];
     let final_a: f64 = forest.score(&probe_a).unwrap().into();
     assert!(
-        final_a > final_b,
-        "post-drift: A should look more anomalous than B (a={final_a}, b={final_b})"
+        final_a < initial_b / 2.0 && final_b < initial_b / 2.0,
+        "post-drift: both clusters should be ordinary (a={final_a}, b={final_b}, initial_b={initial_b})"
     );
 }
