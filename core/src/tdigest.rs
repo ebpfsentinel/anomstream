@@ -209,10 +209,23 @@ impl TDigest {
     /// empty; returns `min` at `q = 0` and `max` at `q = 1`.
     #[must_use]
     pub fn quantile(&mut self, q: f64) -> Option<f64> {
+        self.flush_buffer();
+        self.quantile_flushed(q)
+    }
+
+    /// Quantile `q` in `[0, 1]` over the values already folded into
+    /// the centroids, readable through a shared borrow.
+    ///
+    /// Values recorded since the last flush are **not** seen: the
+    /// answer equals [`Self::quantile`] only when the pending buffer
+    /// is empty, which a caller guarantees by calling [`Self::flush`]
+    /// after its last [`Self::record`]. Returns `None` when no
+    /// centroid exists yet or `q` is out of range.
+    #[must_use]
+    pub fn quantile_flushed(&self, q: f64) -> Option<f64> {
         if !q.is_finite() || !(0.0..=1.0).contains(&q) {
             return None;
         }
-        self.flush_buffer();
         if self.centroids.is_empty() {
             return None;
         }
@@ -453,6 +466,21 @@ mod tests {
         assert!(TDigest::new(1.0).is_err());
         assert!(TDigest::new(f64::NAN).is_err());
         assert!(TDigest::new(1.0e6).is_err());
+    }
+
+    #[test]
+    fn quantile_flushed_matches_quantile_once_flushed() {
+        let mut d = TDigest::with_default_compression();
+        assert!(d.quantile_flushed(0.5).is_none());
+        for i in 0..500 {
+            d.record(f64::from(i));
+        }
+        // Nothing is compressed yet, so the shared-borrow read is blind.
+        assert!(d.quantile_flushed(0.5).is_none());
+        d.flush();
+        let shared = d.quantile_flushed(0.9).unwrap();
+        assert_eq!(d.quantile(0.9).unwrap().to_bits(), shared.to_bits());
+        assert!(d.quantile_flushed(1.5).is_none());
     }
 
     #[test]
