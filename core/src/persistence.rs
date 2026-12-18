@@ -75,6 +75,15 @@
 //! **not** feed unauthenticated bytes from a hostile source.
 
 #[cfg(any(feature = "postcard", feature = "serde_json"))]
+use alloc::format;
+#[cfg(feature = "serde_json")]
+use alloc::string::String;
+#[cfg(any(feature = "postcard", feature = "serde_json"))]
+use alloc::string::ToString;
+#[cfg(feature = "postcard")]
+use alloc::vec::Vec;
+
+#[cfg(any(feature = "postcard", feature = "serde_json"))]
 use crate::error::{RcfError, RcfResult};
 use crate::forest::RandomCutForest;
 #[cfg(feature = "serde")]
