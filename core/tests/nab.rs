@@ -5,6 +5,7 @@
     clippy::similar_names,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
     clippy::redundant_closure_for_method_calls
 )]
 //! Numenta Anomaly Benchmark (NAB) - detection-quality test on
@@ -27,7 +28,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anomstream_core::{AnomalyScore, ForestBuilder};
+use anomstream_core::tree::PointAccessor;
+use anomstream_core::{
+    AnomalyScore, BoundingBox, Cut, ForestBuilder, PointStore, RandomCutForest, Visitor,
+};
 use rayon::prelude::*;
 use serde_json::Value;
 
@@ -50,6 +54,83 @@ use serde_json::Value;
 const D: usize = 32;
 const WARM_FRACTION: f64 = 0.15;
 const SMOOTH_ALPHA: f64 = 0.02;
+
+/// Scoring of the AWS Java library (`AbstractScalarScoreVisitor` with
+/// the `CommonUtils` defaults), written top-down: a node at `depth`
+/// separates the probe with probability `p` and then scores
+/// `1 / (depth + 1)`; the walk reaches the next level with the
+/// remaining probability. A leaf holding the probe itself scores as a
+/// seen point, damped by its mass.
+///
+/// Kept in the test tree to measure it against `score()` on the same
+/// forest before it replaces the library's formula.
+struct AwsVisitor<'a, const N: usize> {
+    /// Probability that no ancestor separated the probe.
+    survival: f64,
+    /// Expected score accumulated so far.
+    score: f64,
+    /// Mass at the root of the tree.
+    total_mass: f64,
+    /// Probe, compared to the leaf point.
+    point: &'a [f64; N],
+    /// Store the leaf index resolves in.
+    store: &'a PointStore<N>,
+}
+
+impl<const N: usize> Visitor<N> for AwsVisitor<'_, N> {
+    type Output = f64;
+
+    fn accept_internal(
+        &mut self,
+        depth: usize,
+        _mass: u64,
+        _cut: &Cut,
+        _bbox: &BoundingBox<N>,
+        prob_cut: f64,
+        _per_dim_prob: &[f64],
+    ) {
+        let p = prob_cut.clamp(0.0, 1.0);
+        self.score += self.survival * p / (depth as f64 + 1.0);
+        self.survival *= 1.0 - p;
+    }
+
+    fn accept_leaf(&mut self, depth: usize, mass: u64, point_idx: usize) {
+        let seen = self.store.point(point_idx).is_some_and(|q| q == self.point);
+        let m = mass as f64;
+        let leaf = if seen {
+            (1.0 - m / (2.0 * self.total_mass)) / (depth as f64 + (m + 1.0).log2())
+        } else {
+            1.0 / (depth as f64 + 1.0)
+        };
+        self.score += self.survival * leaf;
+    }
+
+    fn result(self) -> f64 {
+        self.score * (self.total_mass + 1.0).log2()
+    }
+}
+
+/// Mean of [`AwsVisitor`] over the trees that hold at least one point.
+fn aws_visitor_score<const N: usize>(forest: &RandomCutForest<N>, point: &[f64; N]) -> f64 {
+    let mut total = 0.0_f64;
+    let mut trees = 0.0_f64;
+    for (tree, _, _) in forest.trees() {
+        let Some(root) = tree.root() else {
+            continue;
+        };
+        let total_mass = tree.store().view(root).expect("live root").mass() as f64;
+        let visitor = AwsVisitor {
+            survival: 1.0,
+            score: 0.0,
+            total_mass,
+            point,
+            store: forest.point_store(),
+        };
+        total += tree.traverse(point, visitor).expect("finite probe");
+        trees += 1.0;
+    }
+    if trees > 0.0 { total / trees } else { 0.0 }
+}
 
 /// One CSV row after parsing: `(timestamp_str, value)`.
 type Row = (String, f64);
@@ -166,6 +247,7 @@ enum Scorer {
     /// → leaf along stored cuts, no reservoir mutation, preserves
     /// the frozen-baseline promise and parallelises across trees.
     CodispStateless,
+    AwsVisitor,
 }
 
 /// Score one NAB file: `D`-lag embedding → warm-phase z-score
@@ -240,18 +322,16 @@ fn score_file(rows: &[Row], windows: &[(String, String)], scorer: Scorer) -> (Ve
     let eval = &embeddings[warm_end..];
     let mut raw_scores: Vec<f64> = Vec::with_capacity(eval.len());
     for p in eval {
-        let s: AnomalyScore = match scorer {
-            Scorer::IsolationDepth => forest
-                .score(p)
-                .unwrap_or_else(|_| AnomalyScore::new(0.0).expect("zero valid")),
-            Scorer::Codisp => forest
-                .score_codisp(p)
-                .unwrap_or_else(|_| AnomalyScore::new(0.0).expect("zero valid")),
-            Scorer::CodispStateless => forest
-                .score_codisp_stateless(p)
-                .unwrap_or_else(|_| AnomalyScore::new(0.0).expect("zero valid")),
+        let zero = |_| AnomalyScore::new(0.0).expect("zero valid");
+        let raw = match scorer {
+            Scorer::IsolationDepth => f64::from(forest.score(p).unwrap_or_else(zero)),
+            Scorer::Codisp => f64::from(forest.score_codisp(p).unwrap_or_else(zero)),
+            Scorer::CodispStateless => {
+                f64::from(forest.score_codisp_stateless(p).unwrap_or_else(zero))
+            }
+            Scorer::AwsVisitor => aws_visitor_score(&forest, p),
         };
-        raw_scores.push(f64::from(s));
+        raw_scores.push(raw);
     }
 
     let mut labels = Vec::with_capacity(raw_scores.len());
@@ -379,4 +459,20 @@ fn realknowncause_codisp_stateless_aggregate_auc_above_floor() {
         weighted_auc > 0.70,
         "stateless codisp aggregate weighted AUC = {weighted_auc:.3} below floor 0.70"
     );
+}
+
+/// Not a floor: prints `score()` beside the AWS visitor and the
+/// stateless codisp on the same forests, so the three can be compared
+/// file by file.
+#[test]
+#[ignore = "requires RCF_NAB_PATH; comparison of the scoring formulas, asserts nothing but finiteness"]
+fn realknowncause_scoring_formulas_side_by_side() {
+    for (scorer, label) in [
+        (Scorer::IsolationDepth, "score()"),
+        (Scorer::AwsVisitor, "AWS visitor"),
+        (Scorer::CodispStateless, "score_codisp_stateless()"),
+    ] {
+        let weighted_auc = run_corpus(scorer, label);
+        assert!(weighted_auc.is_finite(), "{label}: AUC is not finite");
+    }
 }
