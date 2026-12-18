@@ -271,12 +271,15 @@ impl<const D: usize> RandomCutTree<D> {
             return Ok(());
         };
 
-        self.insert_at(root, point_idx, point, points, rng)?;
-        Ok(())
+        self.insert_at(root, point_idx, point, points, rng)
     }
 
-    /// Recursive insertion. Returns the (possibly new) `NodeRef` that
-    /// occupies the slot previously held by `n`.
+    /// Insertion below `start`: one loop down the stored cuts until a
+    /// sampled cut isolates the point (a new internal node is spliced
+    /// in at that position) or the point coincides with a leaf (its
+    /// mass is bumped). Both exits walk the ancestors themselves, so
+    /// nothing is left to do on the way back up and the descent needs
+    /// no call stack.
     // `drop(n_bbox)` releases the borrow of `self.store` held by the
     // `Cow<BoundingBox<D>>` before we call `&mut self` helpers below.
     // With `[f64; D]` storage `Cow<BoundingBox<D>>` no longer
@@ -285,47 +288,73 @@ impl<const D: usize> RandomCutTree<D> {
     #[allow(clippy::drop_non_drop)]
     fn insert_at<R, P>(
         &mut self,
-        n: NodeRef,
+        start: NodeRef,
         point_idx: usize,
         point: &[f64],
         points: &P,
         rng: &mut R,
-    ) -> RcfResult<NodeRef>
+    ) -> RcfResult<()>
     where
         R: Rng + ?Sized,
         P: PointAccessor<D> + ?Sized,
     {
-        let n_bbox = self.bbox_of(n, points)?;
+        let mut n = start;
+        loop {
+            let n_bbox = self.bbox_of(n, points)?;
 
-        // Sample over the *virtual* augmented bbox - no allocation
-        // unless we end up materialising the cached bbox for the
-        // splice path below.
-        if n_bbox.augmented_range_sum(point) <= 0.0 {
-            // Coincident with an existing leaf - bump its mass.
-            drop(n_bbox);
-            return self.absorb_duplicate(n, point_idx);
-        }
+            // Sample over the *virtual* augmented bbox - no allocation
+            // unless we end up materialising the cached bbox for the
+            // splice path below.
+            if n_bbox.augmented_range_sum(point) <= 0.0 {
+                // Coincident with an existing leaf - bump its mass.
+                drop(n_bbox);
+                return self.absorb_duplicate(n, point_idx);
+            }
 
-        let cut = n_bbox.augmented_random_cut(point, rng)?;
-        let isolates = isolates_point(&cut, point, &n_bbox);
+            let cut = n_bbox.augmented_random_cut(point, rng)?;
+            if isolates_point(&cut, point, &n_bbox) {
+                // Materialise the augmented bbox once - it becomes the
+                // cached bbox of the new internal node we are about to
+                // splice in (so the allocation is unavoidable here).
+                let mut augmented: BoundingBox<D> = (*n_bbox).clone();
+                drop(n_bbox);
+                augmented.extend(point)?;
+                return self.splice_new_internal(n, point_idx, point, cut, augmented);
+            }
+            drop(n_bbox);
 
-        if isolates {
-            // Materialise the augmented bbox once - it becomes the
-            // cached bbox of the new internal node we are about to
-            // splice in (so the allocation is unavoidable here).
-            let mut augmented: BoundingBox<D> = (*n_bbox).clone();
-            drop(n_bbox);
-            augmented.extend(point)?;
-            self.splice_new_internal(n, point_idx, point, cut, augmented)
-        } else {
-            drop(n_bbox);
-            self.descend_or_split(n, point_idx, point, points, rng)
+            // The cut did not isolate: follow the cut this node
+            // already carries.
+            n = match self.store.view(n)? {
+                NodeView::Internal(i) => {
+                    if i.cut.left_of(point) {
+                        i.left
+                    } else {
+                        i.right
+                    }
+                }
+                NodeView::Leaf(_) => {
+                    // A cut over a non-degenerate augmented bbox always
+                    // isolates one of two distinct points in the default
+                    // `f64` representation, so reaching a leaf here is a bug.
+                    #[cfg(not(feature = "packed-cut"))]
+                    return Err(RcfError::InvalidConfig(
+                        "RandomCutTree::insert_at: leaf reached without isolation".into(),
+                    ));
+                    // Under `packed-cut` two `f64`-distinct points can be
+                    // closer than an `f32` ULP on every dimension, so no
+                    // `f32` cut can separate them. They are coincident at the
+                    // stored resolution - absorb the new point as a duplicate.
+                    #[cfg(feature = "packed-cut")]
+                    return self.absorb_duplicate(n, point_idx);
+                }
+            };
         }
     }
 
     /// Absorb a duplicate point into an existing leaf and propagate
     /// the mass increment up to the root.
-    fn absorb_duplicate(&mut self, n: NodeRef, point_idx: usize) -> RcfResult<NodeRef> {
+    fn absorb_duplicate(&mut self, n: NodeRef, point_idx: usize) -> RcfResult<()> {
         if !n.is_leaf() {
             return Err(RcfError::InvalidConfig(
                 "RandomCutTree::absorb_duplicate called on internal node".into(),
@@ -340,7 +369,7 @@ impl<const D: usize> RandomCutTree<D> {
             self.store.set_mass(parent, m + 1)?;
             cur = parent;
         }
-        Ok(n)
+        Ok(())
     }
 
     /// Splice a new internal node at the position currently held by
@@ -352,7 +381,7 @@ impl<const D: usize> RandomCutTree<D> {
         point: &[f64],
         cut: Cut,
         bbox: BoundingBox<D>,
-    ) -> RcfResult<NodeRef> {
+    ) -> RcfResult<()> {
         let new_leaf = self.store.add_leaf(point_idx, None, 1)?;
         self.leaf_index_set(point_idx, new_leaf);
 
@@ -379,60 +408,7 @@ impl<const D: usize> RandomCutTree<D> {
             self.update_ancestors_after_insert(parent, point)?;
         }
 
-        Ok(new_internal)
-    }
-
-    /// Cut did not isolate - descend into the matching subtree along
-    /// the existing internal cut, updating mass and bbox on the way
-    /// back up.
-    fn descend_or_split<R, P>(
-        &mut self,
-        n: NodeRef,
-        point_idx: usize,
-        point: &[f64],
-        points: &P,
-        rng: &mut R,
-    ) -> RcfResult<NodeRef>
-    where
-        R: Rng + ?Sized,
-        P: PointAccessor<D> + ?Sized,
-    {
-        let (existing_cut, left, right) = match self.store.view(n)? {
-            NodeView::Internal(i) => (i.cut, i.left, i.right),
-            NodeView::Leaf(_) => {
-                // A cut over a non-degenerate augmented bbox always
-                // isolates one of two distinct points in the default
-                // `f64` representation, so reaching a leaf here is a bug.
-                #[cfg(not(feature = "packed-cut"))]
-                return Err(RcfError::InvalidConfig(
-                    "RandomCutTree::descend_or_split: leaf reached without isolation".into(),
-                ));
-                // Under `packed-cut` two `f64`-distinct points can be
-                // closer than an `f32` ULP on every dimension, so no
-                // `f32` cut can separate them. They are coincident at the
-                // stored resolution - absorb the new point as a duplicate.
-                #[cfg(feature = "packed-cut")]
-                return self.absorb_duplicate(n, point_idx);
-            }
-        };
-
-        let go_left = existing_cut.left_of(point);
-        let next = if go_left { left } else { right };
-        let new_child = self.insert_at(next, point_idx, point, points, rng)?;
-
-        // Update child pointer in case the descendant call replaced its slot.
-        if new_child.raw() != next.raw() {
-            if go_left {
-                self.store.set_internal_children(n, new_child, right)?;
-            } else {
-                self.store.set_internal_children(n, left, new_child)?;
-            }
-            self.store.set_parent(new_child, Some(n))?;
-        }
-
-        // Mass + bbox already updated by insert_at via the
-        // splice/absorb helpers' own ancestor walks.
-        Ok(n)
+        Ok(())
     }
 
     /// Update the parent's child pointer after `old` is replaced by
