@@ -596,18 +596,31 @@ impl<const D: usize> RandomCutTree<D> {
 
     /// Walk from `start` up to the root decrementing mass and
     /// recomputing each internal bounding box from its (post-merge)
-    /// children.
+    /// children, until one of them is found unchanged.
     fn recompute_ancestors<P>(&mut self, start: NodeRef, points: &P) -> RcfResult<()>
     where
         P: PointAccessor<D> + ?Sized,
     {
         let mut cur = Some(start);
+        // A box is the merge of its children's boxes, and above `start`
+        // only one child per level changed. Once a level comes out
+        // identical the removed point was interior to it, so every box
+        // further up is unchanged too and only the masses are left.
+        let mut boxes_settled = false;
         while let Some(node) = cur {
             let m = self.store.view(node)?.mass();
             self.store.set_mass(node, m - 1)?;
-            if node.is_internal() {
+            if node.is_internal() && !boxes_settled {
                 let new_bbox = self.compute_internal_bbox(node, points)?;
-                self.store.set_internal_bbox(node, new_bbox)?;
+                let unchanged = matches!(
+                    self.store.view(node)?,
+                    NodeView::Internal(i) if i.bbox == new_bbox
+                );
+                if unchanged {
+                    boxes_settled = true;
+                } else {
+                    self.store.set_internal_bbox(node, new_bbox)?;
+                }
             }
             cur = self.store.parent(node)?;
         }
