@@ -305,13 +305,14 @@ impl<const D: usize> RandomCutTree<D> {
             // Sample over the *virtual* augmented bbox - no allocation
             // unless we end up materialising the cached bbox for the
             // splice path below.
-            if n_bbox.augmented_range_sum(point) <= 0.0 {
+            let range_sum = n_bbox.augmented_range_sum(point);
+            if range_sum <= 0.0 {
                 // Coincident with an existing leaf - bump its mass.
                 drop(n_bbox);
                 return self.absorb_duplicate(n, point_idx);
             }
 
-            let cut = n_bbox.augmented_random_cut(point, rng)?;
+            let cut = n_bbox.augmented_random_cut_with_total(point, range_sum, rng)?;
             if isolates_point(&cut, point, &n_bbox) {
                 // Materialise the augmented bbox once - it becomes the
                 // cached bbox of the new internal node we are about to

@@ -325,7 +325,29 @@ impl<const D: usize> BoundingBox<D> {
         point: &[f64],
         rng: &mut R,
     ) -> RcfResult<Cut> {
-        let total = self.augmented_range_sum(point);
+        self.augmented_random_cut_with_total(point, self.augmented_range_sum(point), rng)
+    }
+
+    /// [`Self::augmented_random_cut`] for a caller that already holds
+    /// [`Self::augmented_range_sum`] of the same `point`: the insert
+    /// descent computes it at every level to detect a coincident leaf,
+    /// and a second pass over the box only to find it again is half
+    /// the work of that level.
+    ///
+    /// `total` must be that sum; any other value skews the choice of
+    /// dimension.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RcfError::EmptyBoundingBox`] when `total` is not
+    /// positive.
+    #[inline]
+    pub(crate) fn augmented_random_cut_with_total<R: rand::Rng + ?Sized>(
+        &self,
+        point: &[f64],
+        total: f64,
+        rng: &mut R,
+    ) -> RcfResult<Cut> {
         if total <= 0.0 {
             return Err(RcfError::EmptyBoundingBox);
         }
