@@ -12,8 +12,7 @@
 //!
 //! Matches the shape of AWS Java's `RotateShingle` (random cut forest
 //! with internal ring buffer). This module is the RCF-side fix for
-//! the `rogue_agent_key_hold` = 0.145 / `SWaT` = 0.282 failures
-//! documented in `docs/performance.md`.
+//! signals of the NAB `rogue_agent_key_hold` kind.
 //!
 //! # Build
 //!

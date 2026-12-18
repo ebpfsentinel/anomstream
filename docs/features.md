@@ -120,10 +120,9 @@ Example: `core/examples/thresholded.rs`.
 buffer of the last `D` scalars. Each `update_scalar(x)` shifts the
 window and emits a fresh `[f64; D]` to the forest, turning a
 scalar stream into a `D`-dim feature vector that captures
-temporal autocorrelation. This is the fix for the NAB
-`rogue_agent_key_hold` = 0.145 / SWaT = 0.282 failures caused by
-isolation depth blind-spotting contextual temporal anomalies
-(dwell / drop / frequency shift): the scalar value stays in
+temporal autocorrelation. A forest fed the raw scalar is blind to
+contextual temporal anomalies (dwell / drop / frequency shift, as
+in NAB `rogue_agent_key_hold`): the scalar value stays in
 baseline range but the shingled subsequence sits far from every
 baseline subsequence in the `D`-dim shingle space.
 
@@ -1530,15 +1529,16 @@ compatibility story whenever the crate's internals move.
 `core/tests/detection_quality.rs` pins AUC floors on synthetic
 corpora (separable clusters > 0.95, transition > 0.90).
 `core/tests/nab.rs` (ignored by default, needs `RCF_NAB_PATH`) pins
-the NAB `realKnownCause` weighted aggregate at 0.70 via the
-lag=32 + zscore + smooth(0.02) pipeline.
+the NAB `realKnownCause` weighted aggregate via the
+lag=32 + zscore + smooth(0.02) pipeline, at 0.80 for `score()` and
+0.70 for the two codisp variants.
 `core/tests/tsb_ad_m.rs` (ignored, needs `RCF_TSB_AD_M_PATH`) exercises
 the native multivariate path across 192 / 200 files spanning
 D ∈ {2 .. 66}. Two test functions: `tsb_ad_m_aggregate_auc_above_floor`
 runs the fast `score()` path, `tsb_ad_m_codisp_aggregate_auc_above_floor`
 runs `score_codisp()` stride-subsampled to 50 k eval rows per file
-for direct parity with the AWS Java / rrcf codisp semantic. Both
-pin a 0.55 aggregate floor. See `docs/performance.md` for the
+for parity with the rrcf codisp semantic. The aggregate floor is
+0.68 for `score()` and 0.55 for codisp. See `docs/performance.md` for the
 per-source breakdown.
 
 ### Quality metrics - VUS-PR (`vus_pr` module)

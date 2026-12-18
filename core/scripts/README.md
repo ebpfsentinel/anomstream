@@ -61,8 +61,8 @@ java -cp "scripts/nab:$JAR" RcfBenchNab /opt/nab
   measuring. The cold numbers here represent a realistic
   process-startup cost for a shell-invoked job, which is the
   fair comparison against a native Rust binary.
-- AWS Java's `getAnomalyScore` uses a probability-of-separation
-  visitor (codisp-like), directly comparable to anomstream-core's
-  `RandomCutForest::score_codisp()` - not to the isolation-depth
-  `score()` fast path. See `docs/performance.md` for the
-  apples-to-apples split.
+- AWS Java's `getAnomalyScore` computes the expected inverse depth,
+  the formula `RandomCutForest::score()` implements, so those two
+  are the like-for-like pair. `score_codisp()` is the collusive
+  displacement of rrcf. See `docs/performance.md` for the three
+  side by side.

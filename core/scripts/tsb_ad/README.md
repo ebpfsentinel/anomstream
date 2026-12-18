@@ -18,7 +18,7 @@ Zip is ~515 MB; extracted corpus ~1.6 GB.
 ## Run
 
 ```bash
-# isolation-depth `score()` - ~12 min on reference hardware
+# expected-inverse-depth `score()` - ~12 min on reference hardware
 cargo test --release --test tsb_ad_m --all-features \
     tsb_ad_m_aggregate_auc_above_floor -- --ignored --nocapture
 
@@ -73,8 +73,8 @@ three implementations land in the same AUC table:
 
 ```bash
 # AWS randomcutforest-java 4.4.0 via Maven Central jar.
-# `getAnomalyScore()` is codisp-like - directly comparable to
-# anomstream-core's `score_codisp()`. Runtime: ~10 min on reference host.
+# `getAnomalyScore()` is the expected inverse depth - directly comparable
+# to anomstream-core's `score()`. Runtime: ~10 min on reference host.
 javac -cp /tmp/aws-rcf-central/randomcutforest-core-4.4.0.jar \
     scripts/tsb_ad/RcfBenchTsbAd.java
 java -cp scripts/tsb_ad:/tmp/aws-rcf-central/randomcutforest-core-4.4.0.jar \
@@ -89,8 +89,8 @@ python3 scripts/tsb_ad/bench_rrcf_tsb_ad.py \
     --dir /tmp/tsb-ad/TSB-AD-M --max-eval 1500 --workers "$(nproc)"
 ```
 
-For apples-to-apples codisp-vs-codisp on the anomstream-core side,
-run the second integration test:
+rrcf scores by collusive displacement; the like-for-like run on the
+anomstream-core side is the second integration test:
 
 ```bash
 RCF_TSB_AD_M_PATH=/tmp/tsb-ad/TSB-AD-M cargo test --release \

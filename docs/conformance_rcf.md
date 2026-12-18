@@ -82,8 +82,7 @@ Extensions beyond the AWS signature:
 - `ShingledForest<D>` - scalar-stream wrapper with internal
   ring-buffer shingling. Captures temporal autocorrelation that
   bare isolation depth misses on periodic / dwell / beaconing
-  signals. Matches the shape of AWS Java `RotateShingle`; fixes
-  NAB `rogue_agent_key_hold` / SWaT contextual-anomaly floors.
+  signals. Matches the shape of AWS Java `RotateShingle`.
 - `RandomCutForest::score_trimmed` - robust ensemble aggregator
   that drops the extreme per-tree scores before averaging.
 

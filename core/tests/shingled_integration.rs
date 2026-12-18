@@ -1,8 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::cast_precision_loss)]
 //! Integration coverage for `ShingledForest` - the contextual-
-//! temporal anomaly fix for the NAB `rogue_agent_key_hold` = 0.145
-//! / `SWaT` = 0.282 failure modes documented in
-//! `docs/performance.md`. Isolation depth on a raw scalar stream
+//! temporal anomaly fix for the NAB `rogue_agent_key_hold` kind of
+//! signal. A forest on a raw scalar stream
 //! cannot catch dwell / drop / frequency-shift anomalies because
 //! the scalar value itself stays in the baseline's range; the
 //! shingle does because the subsequence sits far from every other
