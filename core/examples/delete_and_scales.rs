@@ -37,7 +37,14 @@ fn main() -> Result<(), RcfError> {
     let baseline = detector.score_only(&[50_000.0, 0.5, 4.0])?;
     println!("  baseline probe grade = {:.3}", baseline.grade());
 
+    // The index is `None` only when an `AnomalyLearning::Withhold`
+    // policy kept the point out of the forest; this detector learns
+    // every point.
     let (idx, verdict) = detector.process_indexed([50_000.0, 0.5, 4.0])?;
+    let Some(idx) = idx else {
+        println!("point withheld by the learning policy, nothing to retract");
+        return Ok(());
+    };
     println!();
     println!("== inserted with point_idx = {idx} ==");
     println!("  verdict is_anomaly = {}", verdict.is_anomaly());

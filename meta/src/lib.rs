@@ -104,9 +104,9 @@ pub use anomstream_core::{
 #[cfg(feature = "core")]
 #[doc(inline)]
 pub use anomstream_core::{
-    AnomalyGrade, AnomalyScore, AttributionStability, AttributionVisitor, BootstrapReport,
-    BoundingBox, Centroid, CusumConfig, Cut, DEFAULT_CI_Z_FACTOR, DiVector, DriftDirection,
-    DriftKind, DriftLevel, DriftVerdict, EarlyTermConfig, EarlyTermScore, EmaStats,
+    AnomalyGrade, AnomalyLearning, AnomalyScore, AttributionStability, AttributionVisitor,
+    BootstrapReport, BoundingBox, Centroid, CusumConfig, Cut, DEFAULT_CI_Z_FACTOR, DiVector,
+    DriftDirection, DriftKind, DriftLevel, DriftVerdict, EarlyTermConfig, EarlyTermScore, EmaStats,
     EwmaAccumulator, FeatureDriftDetector, FeatureGroup, FeatureGroups, FeatureGroupsBuilder,
     ForensicBaseline, ForestBuilder, ForestSnapshot, GroupScores, HistogramConfig, InternalData,
     LeafData, MetaDriftDetector, MetricsSink, NodeRef, NodeStore, NodeView, NodeViewMut, NoopSink,

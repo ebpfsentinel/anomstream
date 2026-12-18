@@ -9,6 +9,7 @@
 //! | `score_decay` | EMA smoothing factor for the running mean/variance of the anomaly scores. | `0.01` |
 //! | `min_observations` | Samples required before the detector emits a non-warmup verdict. | `32` |
 //! | `min_threshold` | Absolute floor on the adaptive threshold - prevents a near-zero stddev from firing on trivial jitter. | `1.0` |
+//! | `anomaly_learning` | Whether a point graded anomalous is inserted into the forest. | [`AnomalyLearning::Always`] |
 //!
 //! The builder mirrors [`crate::ForestBuilder`] so forest and threshold
 //! parameters can be tuned side-by-side in one fluent chain.
@@ -79,6 +80,39 @@ impl Default for ThresholdMode {
     }
 }
 
+/// Whether a point the detector grades anomalous is learned.
+///
+/// A forest that learns every point absorbs a sustained attack: after
+/// enough anomalous points have entered the reservoirs they score
+/// like the baseline and the detector goes quiet while the attack is
+/// still running. [`AnomalyLearning::Withhold`] keeps such points out
+/// of the forest and out of the score statistics for a bounded run,
+/// so the baseline and the threshold both stay where the normal
+/// traffic put them.
+///
+/// "Anomalous" is the verdict the detector itself computes for the
+/// point ([`crate::AnomalyGrade::is_anomaly`]). It is never true
+/// during warm-up, so every warm-up point is learned whatever the
+/// policy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum AnomalyLearning {
+    /// Every point is learned (historical behaviour, the default).
+    #[default]
+    Always,
+    /// A point graded anomalous is scored but not inserted, until
+    /// `max_consecutive` anomalous points in a row have been withheld;
+    /// from then on they are learned, so a lasting regime change is
+    /// eventually absorbed. The run counter resets on the first
+    /// non-anomalous point.
+    Withhold {
+        /// Number of consecutive anomalous points kept out of the
+        /// forest before the detector starts learning them. Must be
+        /// at least `1`.
+        max_consecutive: u32,
+    },
+}
+
 /// Validated configuration of the adaptive-threshold layer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -102,6 +136,11 @@ pub struct ThresholdedConfig {
     pub min_observations: u64,
     /// Absolute floor on the adaptive threshold.
     pub min_threshold: f64,
+    /// Whether a point graded anomalous is inserted into the forest
+    /// and folded into the score statistics. Defaults to
+    /// [`AnomalyLearning::Always`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub anomaly_learning: AnomalyLearning,
 }
 
 impl Default for ThresholdedConfig {
@@ -112,6 +151,7 @@ impl Default for ThresholdedConfig {
             score_decay: DEFAULT_SCORE_DECAY,
             min_observations: DEFAULT_MIN_OBSERVATIONS,
             min_threshold: DEFAULT_MIN_THRESHOLD,
+            anomaly_learning: AnomalyLearning::default(),
         }
     }
 }
@@ -124,7 +164,8 @@ impl ThresholdedConfig {
     /// Returns [`RcfError::InvalidConfig`] when any field is outside
     /// its accepted range: `z_factor` must be finite and positive,
     /// `score_decay` finite and in `(0, 1]`, `min_threshold` finite
-    /// and non-negative.
+    /// and non-negative, and the `max_consecutive` of
+    /// [`AnomalyLearning::Withhold`] at least `1`.
     pub fn validate(&self) -> RcfResult<()> {
         match self.threshold_mode {
             ThresholdMode::ZSigma { z_factor } => {
@@ -166,6 +207,14 @@ impl ThresholdedConfig {
                     self.min_threshold
                 )
                 .into(),
+            ));
+        }
+        if matches!(
+            self.anomaly_learning,
+            AnomalyLearning::Withhold { max_consecutive: 0 }
+        ) {
+            return Err(RcfError::InvalidConfig(
+                "AnomalyLearning::Withhold max_consecutive must be >= 1, got 0".into(),
             ));
         }
         Ok(())
@@ -314,6 +363,15 @@ impl<const D: usize> ThresholdedForestBuilder<D> {
         self
     }
 
+    /// Choose whether points graded anomalous are learned. See
+    /// [`AnomalyLearning`]; the default is
+    /// [`AnomalyLearning::Always`].
+    #[must_use]
+    pub fn anomaly_learning(mut self, policy: AnomalyLearning) -> Self {
+        self.thresholded.anomaly_learning = policy;
+        self
+    }
+
     /// Read-only access to the forest-layer builder.
     #[must_use]
     pub fn forest_builder(&self) -> &ForestBuilder<D> {
@@ -366,6 +424,7 @@ mod tests {
             score_decay: decay,
             min_observations: min_obs,
             min_threshold: min_thr,
+            anomaly_learning: AnomalyLearning::Always,
         }
     }
 
@@ -403,6 +462,40 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn default_anomaly_learning_is_always() {
+        assert_eq!(AnomalyLearning::default(), AnomalyLearning::Always);
+        assert_eq!(
+            ThresholdedConfig::default().anomaly_learning,
+            AnomalyLearning::Always
+        );
+    }
+
+    #[test]
+    fn validate_rejects_withhold_of_zero_points() {
+        let with = |max_consecutive| ThresholdedConfig {
+            anomaly_learning: AnomalyLearning::Withhold { max_consecutive },
+            ..ThresholdedConfig::default()
+        };
+        assert!(matches!(
+            with(0).validate().unwrap_err(),
+            RcfError::InvalidConfig(_)
+        ));
+        with(1).validate().unwrap();
+    }
+
+    #[test]
+    fn builder_sets_anomaly_learning() {
+        let policy = AnomalyLearning::Withhold { max_consecutive: 8 };
+        let b = ThresholdedForestBuilder::<4>::new().anomaly_learning(policy);
+        assert_eq!(b.thresholded_config().anomaly_learning, policy);
+        let err = ThresholdedForestBuilder::<4>::new()
+            .anomaly_learning(AnomalyLearning::Withhold { max_consecutive: 0 })
+            .build()
+            .unwrap_err();
+        assert!(matches!(err, RcfError::InvalidConfig(_)));
     }
 
     #[test]

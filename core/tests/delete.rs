@@ -112,6 +112,7 @@ fn thresholded_delete_propagates_to_forest() {
         .build()
         .unwrap();
     let (idx, _verdict) = d.process_indexed([0.1, 0.2]).unwrap();
+    let idx = idx.expect("the default policy learns every point");
     for i in 0_u32..32 {
         let v = f64::from(i) * 0.01;
         d.process([v, v]).unwrap();

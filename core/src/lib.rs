@@ -278,7 +278,7 @@ pub use space_saving::{
 };
 pub use tdigest::{Centroid, DEFAULT_COMPRESSION as TDIGEST_DEFAULT_COMPRESSION, TDigest};
 pub use thresholded::{
-    AnomalyGrade, EmaStats, ThresholdMode, ThresholdedConfig, ThresholdedForest,
+    AnomalyGrade, AnomalyLearning, EmaStats, ThresholdMode, ThresholdedConfig, ThresholdedForest,
     ThresholdedForestBuilder,
 };
 pub use tree::{

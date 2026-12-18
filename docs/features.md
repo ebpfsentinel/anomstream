@@ -94,7 +94,7 @@ duality, no near-threshold heuristics).
 
 Built via `ThresholdedForestBuilder<D>`. API: `process`,
 `process_indexed`, `score_only`, `current_threshold`, `stats`,
-`reset_stats`.
+`withheld_run`, `reset_stats`.
 
 **Two threshold modes** (see `ThresholdMode`):
 
@@ -109,6 +109,42 @@ Built via `ThresholdedForestBuilder<D>`. API: `process`,
   state; `0.999` ≈ 0.1 %). Uses the shipped `TDigest` primitive, so
   no extra dependency. Enable via `.quantile_threshold(p)` on the
   builder.
+
+**Learning policy** (see `AnomalyLearning`, set with
+`.anomaly_learning(policy)` on the builder):
+
+- `Always` (default): every processed point is inserted into the
+  forest and its score folded into the threshold statistics. A
+  sustained attack is absorbed as its points fill the reservoirs,
+  and the detector goes quiet while it is still running.
+- `Withhold { max_consecutive }`: a point graded anomalous is
+  scored and graded but kept out of the forest **and** out of the
+  score statistics, for at most `max_consecutive` anomalous points
+  in a row. The baseline and the threshold stay where normal
+  traffic put them, so a short burst leaves no trace and a
+  sustained one keeps firing for the whole run. Past that many
+  points the detector learns them, which is how a lasting regime
+  change is absorbed rather than flagged for ever. The first
+  non-anomalous point ends the run. `max_consecutive` must be at
+  least `1`.
+
+The scores of withheld points are left out of the statistics on
+purpose: recorded, they would raise the threshold until the run
+stopped grading anomalous, the counter would reset and the forest
+would learn the attack after all. The price is statistics that see
+the score distribution with its upper tail cut at the threshold,
+isolated false positives included: the threshold sits lower and the
+steady-state alert rate higher than under `Always`. `ZSigma` settles
+on a fixed point because its statistics decay; `Quantile` reads a
+digest that never forgets, so its threshold keeps drifting down,
+slowly, as the stream lengthens. A point is "anomalous" by the
+detector's own verdict, which is never positive during warm-up, so
+every warm-up point is learned whatever the policy.
+
+`process_indexed` returns `(Option<usize>, AnomalyGrade)`: the index
+is `None` for a withheld point, which has no slot to retract.
+`withheld_run()` reads the current run length; it is part of the
+persisted state, and `reset_stats` clears it.
 
 Source: `core/src/thresholded/`.
 
@@ -1175,7 +1211,8 @@ Example: `core/examples/retention.rs`.
 
 `update_indexed` returns the fresh `point_idx`; `delete(idx)` /
 `delete_by_value(&point)` remove a previously-observed point.
-`process_indexed` on TRCF returns `(usize, AnomalyGrade)`.
+`process_indexed` on TRCF returns `(Option<usize>, AnomalyGrade)`;
+the index is `None` when the learning policy withheld the point.
 Intended for SOC-driven false-positive retractions without
 waiting for natural reservoir eviction. Pool variants do **not**
 auto-create tenants on retraction.

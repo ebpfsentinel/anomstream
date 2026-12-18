@@ -27,6 +27,29 @@
 //! is updated with the pre-insert score so the threshold adapts to
 //! the distribution of scores the forest would assign to unseen
 //! points.
+//!
+//! # Learning policy
+//!
+//! By default every processed point is then inserted into the forest
+//! and its score folded into the statistics. Under
+//! [`AnomalyLearning::Withhold`] a point graded anomalous is scored
+//! and graded but left out of **both** the forest and the score
+//! statistics, for at most `max_consecutive` anomalous points in a
+//! row. Leaving it out of the statistics is what keeps the policy
+//! coherent: were the scores of a withheld run still recorded, the
+//! threshold would climb until the run stopped grading anomalous and
+//! the forest started learning it, which is the outcome the policy
+//! exists to prevent. Once the run is exhausted the points are learned
+//! and recorded like any other, so a lasting regime change is
+//! absorbed; the first non-anomalous point ends the run.
+//!
+//! The cost is that the statistics then describe a score distribution
+//! with its upper tail cut at the threshold, isolated false positives
+//! included. The threshold therefore sits lower than under
+//! [`AnomalyLearning::Always`] and the steady-state alert rate is
+//! higher. Under `ZSigma` the decayed statistics settle on a fixed
+//! point; under `Quantile` the digest never forgets, so the threshold
+//! keeps drifting down, slowly, as the stream lengthens.
 
 use alloc::vec::Vec;
 
@@ -35,7 +58,7 @@ use crate::domain::point::ensure_finite;
 use crate::domain::{AnomalyScore, DiVector};
 use crate::error::{RcfError, RcfResult};
 use crate::forest::RandomCutForest;
-use crate::thresholded::config::ThresholdedConfig;
+use crate::thresholded::config::{AnomalyLearning, ThresholdMode, ThresholdedConfig};
 use crate::thresholded::grade::AnomalyGrade;
 use crate::thresholded::stats::EmaStats;
 
@@ -81,6 +104,12 @@ pub struct ThresholdedForest<const D: usize> {
     /// supported today, but persistence migrations tomorrow) do
     /// not start from a cold digest.
     tdigest: crate::TDigest,
+    /// Length of the current run of consecutive anomalous points kept
+    /// out of the forest under [`AnomalyLearning::Withhold`]. Capped
+    /// at the policy's `max_consecutive`; zero outside a run and
+    /// under [`AnomalyLearning::Always`]. Part of the snapshot, so a
+    /// restored detector resumes the run where it stopped.
+    withheld_run: u32,
     /// Observability sink for threshold-layer events. Distinct from
     /// the inner forest's sink so wrapper-only metrics
     /// (`rcf_process_total`, `rcf_anomalies_fired_total`,
@@ -116,6 +145,7 @@ impl<const D: usize> ThresholdedForest<D> {
             thresholded,
             stats,
             tdigest,
+            withheld_run: 0,
             #[cfg(feature = "std")]
             metrics: crate::metrics::default_sink(),
         })
@@ -168,59 +198,71 @@ impl<const D: usize> ThresholdedForest<D> {
         &self.stats
     }
 
+    /// Number of consecutive anomalous points currently kept out of
+    /// the forest by [`AnomalyLearning::Withhold`]. Reaches the
+    /// policy's `max_consecutive` when the run is exhausted and the
+    /// detector has started learning it; back to zero on the first
+    /// non-anomalous point. Always zero under
+    /// [`AnomalyLearning::Always`].
+    #[must_use]
+    pub fn withheld_run(&self) -> u32 {
+        self.withheld_run
+    }
+
     /// Current adaptive threshold. Clamped to the configured floor
     /// whenever the detector has not yet accumulated enough
     /// observations to trust the running statistic (stddev under
     /// `ZSigma`, quantile under `Quantile`).
     #[must_use]
     pub fn current_threshold(&self) -> f64 {
-        use crate::thresholded::ThresholdMode;
-        if self.stats.observations() < self.thresholded.min_observations {
-            return self.thresholded.min_threshold;
-        }
-        let adaptive = match self.thresholded.threshold_mode {
-            ThresholdMode::ZSigma { z_factor } => {
-                if self.stats.stddev() <= 0.0 {
-                    return self.thresholded.min_threshold;
-                }
-                self.stats.mean() + z_factor * self.stats.stddev()
-            }
-            ThresholdMode::Quantile { p } => {
-                // Force a flush so the query sees every recorded
-                // score; `quantile` does the flush itself, but the
-                // `&self` borrow here forbids it - rely on the
-                // periodic flushes `flush_buffer` does on `record`.
-                match self.tdigest_quantile_readonly(p) {
-                    Some(q) => q,
-                    None => return self.thresholded.min_threshold,
-                }
-            }
-        };
-        adaptive.max(self.thresholded.min_threshold)
+        self.threshold_and_span()
+            .map_or(self.thresholded.min_threshold, |(threshold, _)| threshold)
     }
 
-    /// Immutable quantile lookup - equivalent to `TDigest::quantile`
-    /// but clones only the centroids + `min`/`max` so the detector
-    /// can stay `&self`. Cheap when the buffer is empty (expected
-    /// after any `record` call with `buffer_len > compression * 10`),
-    /// but callers on the hot-path should prefer letting the digest
-    /// flush itself.
-    fn tdigest_quantile_readonly(&self, p: f64) -> Option<f64> {
-        if self.tdigest.total_weight() <= 0.0 {
+    /// Adaptive threshold currently in effect, paired with the score
+    /// distance above it that grades `1.0`. `None` while the detector
+    /// is not ready: fewer than `min_observations` scores recorded, a
+    /// zero stddev under `ZSigma`, or an empty digest under
+    /// `Quantile`.
+    ///
+    /// Reads the digest through a shared borrow, which is exact
+    /// because [`Self::record_score`] flushes it after every score in
+    /// `Quantile` mode.
+    fn threshold_and_span(&self) -> Option<(f64, f64)> {
+        if self.stats.observations() < self.thresholded.min_observations {
             return None;
         }
-        let mut scratch = self.tdigest.clone();
-        scratch.quantile(p)
+        let floor = self.thresholded.min_threshold;
+        match self.thresholded.threshold_mode {
+            ThresholdMode::ZSigma { z_factor } => {
+                let stddev = self.stats.stddev();
+                if stddev <= 0.0 {
+                    return None;
+                }
+                let adaptive = self.stats.mean() + z_factor * stddev;
+                Some((adaptive.max(floor), z_factor * stddev))
+            }
+            ThresholdMode::Quantile { p } => {
+                let threshold = self.tdigest.quantile_flushed(p)?.max(floor);
+                // Grade span: distance from `p` to `max` on the
+                // empirical distribution. Heavy-tail-aware: a score
+                // at the observed maximum grades 1.0 whatever the
+                // absolute magnitude.
+                let max = self.tdigest.max().unwrap_or(threshold);
+                Some((threshold, (max - threshold).max(f64::EPSILON)))
+            }
+        }
     }
 
-    /// Score `point` against the *current* forest, grade it against
-    /// the adaptive threshold, insert it into the forest, then fold
-    /// the score into the running statistics.
+    /// Score `point` against the *current* forest and grade it against
+    /// the adaptive threshold, then, unless the configured
+    /// [`AnomalyLearning`] policy withholds it, insert it into the
+    /// forest and fold its score into the running statistics.
     ///
     /// The first call returns a warming-up verdict (`ready = false`,
     /// `is_anomaly = false`) because the forest holds no leaves yet.
     /// Subsequent calls within the `min_observations` warmup window
-    /// also return `ready = false`.
+    /// also return `ready = false`. Warm-up points are always learned.
     ///
     /// # Errors
     ///
@@ -230,37 +272,7 @@ impl<const D: usize> ThresholdedForest<D> {
     ///   [`RandomCutForest::score`].
     #[must_use = "detector output should be checked - dropping it silently usually indicates a logic bug"]
     pub fn process(&mut self, point: [f64; D]) -> RcfResult<AnomalyGrade> {
-        ensure_finite(&point)?;
-
-        // Score against the forest BEFORE the insert - a post-insert
-        // score would bias the result toward "seen" for the freshly
-        // inserted point and distort the threshold-driving statistics.
-        let score = match self.forest.score(&point) {
-            Ok(s) => s,
-            Err(RcfError::EmptyForest) => {
-                // Cold start: no leaves yet. Record the insert,
-                // emit a warming-up verdict, do not update stats.
-                self.forest.update(point)?;
-                let verdict = AnomalyGrade::new(
-                    AnomalyScore::new(0.0)?,
-                    self.thresholded.min_threshold,
-                    0.0,
-                    false,
-                    false,
-                )?;
-                #[cfg(feature = "std")]
-                self.emit_process_metrics(&verdict);
-                return Ok(verdict);
-            }
-            Err(other) => return Err(other),
-        };
-
-        self.forest.update(point)?;
-
-        let verdict = self.grade_from_score(score)?;
-        self.record_score(f64::from(score));
-        #[cfg(feature = "std")]
-        self.emit_process_metrics(&verdict);
+        let (_, verdict) = self.process_indexed(point)?;
         Ok(verdict)
     }
 
@@ -390,9 +402,11 @@ impl<const D: usize> ThresholdedForest<D> {
     /// is left untouched - callers who want a full reset should
     /// rebuild via the builder. Used by tests and by callers that
     /// want to re-enter a warmup phase after a major regime change.
+    /// Also ends any run of withheld anomalous points.
     pub fn reset_stats(&mut self) {
         self.stats.reset();
         self.tdigest.reset();
+        self.withheld_run = 0;
     }
 
     /// Retract a previously-observed point from the underlying forest
@@ -418,26 +432,33 @@ impl<const D: usize> ThresholdedForest<D> {
         self.forest.delete_by_value(point)
     }
 
-    /// Same as [`Self::process`] but returns the `point_idx` the
-    /// underlying forest assigned to the fresh observation, paired
-    /// with the usual graded verdict. Callers that want to later
-    /// retract the observation via [`Self::delete`] should store the
-    /// index from this call.
+    /// Same as [`Self::process`] but also returns the `point_idx` the
+    /// underlying forest assigned to the observation, paired with the
+    /// usual graded verdict. Callers that want to later retract the
+    /// observation via [`Self::delete`] should store the index from
+    /// this call.
+    ///
+    /// The index is `None` when the point was not inserted: under
+    /// [`AnomalyLearning::Withhold`], an anomalous point inside the
+    /// withheld run has no slot in the forest and nothing to retract.
+    /// Under [`AnomalyLearning::Always`] it is always `Some`.
     ///
     /// # Errors
     ///
     /// Same as [`Self::process`].
-    pub fn process_indexed(&mut self, point: [f64; D]) -> RcfResult<(usize, AnomalyGrade)> {
+    pub fn process_indexed(&mut self, point: [f64; D]) -> RcfResult<(Option<usize>, AnomalyGrade)> {
         ensure_finite(&point)?;
 
+        // Score against the forest BEFORE the insert - a post-insert
+        // score would bias the result toward "seen" for the freshly
+        // inserted point and distort the threshold-driving statistics.
         let score = match self.forest.score(&point) {
             Ok(s) => s,
             Err(RcfError::EmptyForest) => {
-                // Cold start: bypass the normal scoring path, mirror
-                // `process`'s warming-up verdict, and return the
-                // fresh point_idx from the underlying insert.
+                // Cold start: no leaves yet. Record the insert,
+                // emit a warming-up verdict, do not update stats.
                 let idx = self.forest.update_indexed(point)?;
-                let grade = AnomalyGrade::new(
+                let verdict = AnomalyGrade::new(
                     AnomalyScore::new(0.0)?,
                     self.thresholded.min_threshold,
                     0.0,
@@ -445,18 +466,43 @@ impl<const D: usize> ThresholdedForest<D> {
                     false,
                 )?;
                 #[cfg(feature = "std")]
-                self.emit_process_metrics(&grade);
-                return Ok((idx, grade));
+                self.emit_process_metrics(&verdict);
+                return Ok((Some(idx), verdict));
             }
             Err(other) => return Err(other),
         };
 
-        let idx = self.forest.update_indexed(point)?;
         let verdict = self.grade_from_score(score)?;
-        self.record_score(f64::from(score));
+        let idx = if self.admits(verdict.is_anomaly()) {
+            let idx = self.forest.update_indexed(point)?;
+            self.record_score(f64::from(score));
+            Some(idx)
+        } else {
+            None
+        };
         #[cfg(feature = "std")]
         self.emit_process_metrics(&verdict);
         Ok((idx, verdict))
+    }
+
+    /// Apply the [`AnomalyLearning`] policy to a point whose verdict
+    /// is `anomalous` and advance the withheld-run counter. Returns
+    /// whether the point is to be learned.
+    fn admits(&mut self, anomalous: bool) -> bool {
+        match self.thresholded.anomaly_learning {
+            AnomalyLearning::Always => true,
+            AnomalyLearning::Withhold { max_consecutive } => {
+                if !anomalous {
+                    self.withheld_run = 0;
+                    true
+                } else if self.withheld_run < max_consecutive {
+                    self.withheld_run += 1;
+                    false
+                } else {
+                    true
+                }
+            }
+        }
     }
 
     /// Timestamped variant of [`Self::process`] - tags the freshly
@@ -474,6 +520,7 @@ impl<const D: usize> ThresholdedForest<D> {
 
     /// Timestamped variant of [`Self::process_indexed`] - records
     /// the caller-supplied `timestamp` against the fresh `point_idx`.
+    /// A withheld point has no index and carries no timestamp.
     ///
     /// # Errors
     ///
@@ -482,13 +529,13 @@ impl<const D: usize> ThresholdedForest<D> {
         &mut self,
         point: [f64; D],
         timestamp: u64,
-    ) -> RcfResult<(usize, AnomalyGrade)> {
+    ) -> RcfResult<(Option<usize>, AnomalyGrade)> {
         let (idx, verdict) = self.process_indexed(point)?;
-        // process_indexed may have called update_indexed, so the
-        // side-map entry we tag here is attached to the correct
-        // fresh point_idx - even when the call path went through
-        // the cold-start warming-up branch.
-        if self.forest.point_store().ref_count(idx) > 0 {
+        // Tag only an index the store still holds: a point every
+        // reservoir rejected was dropped again by the insert.
+        if let Some(idx) = idx
+            && self.forest.point_store().ref_count(idx) > 0
+        {
             self.forest.set_point_timestamp(idx, timestamp);
         }
         Ok((idx, verdict))
@@ -516,8 +563,10 @@ impl<const D: usize> ThresholdedForest<D> {
         if verdict.is_anomaly() {
             self.metrics.inc_counter(names::ANOMALIES_FIRED_TOTAL, 1);
         }
+        // The threshold this call graded against, not a second
+        // derivation of it.
         self.metrics
-            .set_gauge(names::THRESHOLD_CURRENT, self.current_threshold());
+            .set_gauge(names::THRESHOLD_CURRENT, verdict.threshold());
         self.metrics.set_gauge(names::EMA_MEAN, self.stats.mean());
         self.metrics
             .set_gauge(names::EMA_STDDEV, self.stats.stddev());
@@ -530,49 +579,11 @@ impl<const D: usize> ThresholdedForest<D> {
     /// current running statistics. Handles both
     /// [`crate::thresholded::ThresholdMode`] variants.
     fn grade_from_score(&self, score: AnomalyScore) -> RcfResult<AnomalyGrade> {
-        use crate::thresholded::ThresholdMode;
-        if self.stats.observations() < self.thresholded.min_observations {
+        let Some((threshold, span)) = self.threshold_and_span() else {
             return AnomalyGrade::new(score, self.thresholded.min_threshold, 0.0, false, false);
-        }
-
-        let raw = f64::from(score);
-        let (threshold, span) = match self.thresholded.threshold_mode {
-            ThresholdMode::ZSigma { z_factor } => {
-                let stddev = self.stats.stddev();
-                if stddev <= 0.0 {
-                    return AnomalyGrade::new(
-                        score,
-                        self.thresholded.min_threshold,
-                        0.0,
-                        false,
-                        false,
-                    );
-                }
-                let adaptive = self.stats.mean() + z_factor * stddev;
-                let t = adaptive.max(self.thresholded.min_threshold);
-                (t, z_factor * stddev)
-            }
-            ThresholdMode::Quantile { p } => {
-                let Some(q) = self.tdigest_quantile_readonly(p) else {
-                    return AnomalyGrade::new(
-                        score,
-                        self.thresholded.min_threshold,
-                        0.0,
-                        false,
-                        false,
-                    );
-                };
-                let t = q.max(self.thresholded.min_threshold);
-                // Grade span: distance from `p` to `max` on the
-                // empirical distribution. Heavy-tail-aware: a score
-                // at the observed maximum grades 1.0 whatever the
-                // absolute magnitude.
-                let max = self.tdigest.max().unwrap_or(t);
-                let sp = (max - t).max(f64::EPSILON);
-                (t, sp)
-            }
         };
 
+        let raw = f64::from(score);
         if raw <= threshold {
             return AnomalyGrade::new(score, threshold, 0.0, false, true);
         }
@@ -587,12 +598,22 @@ impl<const D: usize> ThresholdedForest<D> {
 
     /// Fold `score` into both the EMA (always) and the `TDigest`
     /// (always - a mode swap should see a populated digest). Kept
-    /// private: every entry point that previously called
-    /// `self.stats.update(f64::from(score))` must route through
-    /// here instead.
+    /// private: every entry point that learns a point routes its
+    /// score through here.
+    ///
+    /// In `Quantile` mode the digest is flushed straight away, so the
+    /// threshold can be read through `&self` without missing a score.
+    /// Under `ZSigma` the digest is never queried and keeps its own
+    /// batched flushes.
     fn record_score(&mut self, raw: f64) {
         self.stats.update(raw);
         self.tdigest.record(raw);
+        if matches!(
+            self.thresholded.threshold_mode,
+            ThresholdMode::Quantile { .. }
+        ) {
+            self.tdigest.flush();
+        }
     }
 }
 
@@ -632,6 +653,161 @@ mod tests {
             .seed(42)
             .build()
             .unwrap()
+    }
+
+    /// Far outside the `[0, 0.1)` box [`trained`] draws its baseline
+    /// from.
+    const OUTLIER: [f64; 4] = [50.0, 50.0, 50.0, 50.0];
+
+    fn baseline_point(rng: &mut rand_chacha::ChaCha8Rng) -> [f64; 4] {
+        use rand::RngExt;
+        core::array::from_fn(|_| rng.random::<f64>() * 0.1)
+    }
+
+    /// A detector warmed on 512 baseline points and left outside any
+    /// withheld run, with the generator that keeps producing its
+    /// baseline.
+    fn trained(policy: AnomalyLearning) -> (ThresholdedForest<4>, rand_chacha::ChaCha8Rng) {
+        use rand::SeedableRng;
+        let mut d = ThresholdedForestBuilder::<4>::new()
+            .num_trees(100)
+            .sample_size(128)
+            .min_observations(32)
+            .min_threshold(0.1)
+            .anomaly_learning(policy)
+            .seed(3)
+            .build()
+            .unwrap();
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(3);
+        for _ in 0..512 {
+            d.process(baseline_point(&mut rng)).unwrap();
+        }
+        settle(&mut d, &mut rng);
+        (d, rng)
+    }
+
+    /// Feed baseline points until one is not graded anomalous, which
+    /// ends any withheld run.
+    fn settle(d: &mut ThresholdedForest<4>, rng: &mut rand_chacha::ChaCha8Rng) {
+        for _ in 0..256 {
+            if !d.process(baseline_point(rng)).unwrap().is_anomaly() {
+                return;
+            }
+        }
+        panic!("the baseline never stopped grading anomalous");
+    }
+
+    #[test]
+    fn withhold_keeps_an_anomalous_run_out_of_forest_and_statistics() {
+        let (mut d, mut rng) = trained(AnomalyLearning::Withhold { max_consecutive: 3 });
+        assert_eq!(d.withheld_run(), 0);
+        let updates = d.forest().updates_seen();
+        let observations = d.stats().observations();
+        let threshold = d.current_threshold();
+
+        for run in 1..=3_u32 {
+            let (idx, verdict) = d.process_indexed(OUTLIER).unwrap();
+            assert!(verdict.is_anomaly(), "outlier {run} did not fire");
+            assert_eq!(idx, None);
+            assert_eq!(d.withheld_run(), run);
+        }
+        assert_eq!(d.forest().updates_seen(), updates);
+        assert_eq!(d.stats().observations(), observations);
+        assert_eq!(d.current_threshold().to_bits(), threshold.to_bits());
+
+        // The run is exhausted: the next anomalous point is learned
+        // and its score recorded.
+        let (idx, verdict) = d.process_indexed(OUTLIER).unwrap();
+        assert!(verdict.is_anomaly());
+        assert!(idx.is_some());
+        assert_eq!(d.withheld_run(), 3);
+        assert_eq!(d.forest().updates_seen(), updates + 1);
+        assert_eq!(d.stats().observations(), observations + 1);
+
+        // The first non-anomalous point ends the run.
+        settle(&mut d, &mut rng);
+        assert_eq!(d.withheld_run(), 0);
+    }
+
+    #[test]
+    fn always_learns_an_anomalous_point() {
+        let (mut d, _) = trained(AnomalyLearning::Always);
+        let updates = d.forest().updates_seen();
+        let observations = d.stats().observations();
+        let (idx, verdict) = d.process_indexed(OUTLIER).unwrap();
+        assert!(verdict.is_anomaly());
+        assert!(idx.is_some());
+        assert_eq!(d.withheld_run(), 0);
+        assert_eq!(d.forest().updates_seen(), updates + 1);
+        assert_eq!(d.stats().observations(), observations + 1);
+    }
+
+    #[test]
+    fn withhold_learns_every_warm_up_point() {
+        let mut d = ThresholdedForestBuilder::<2>::new()
+            .num_trees(50)
+            .sample_size(64)
+            .min_observations(64)
+            .min_threshold(0.0)
+            .anomaly_learning(AnomalyLearning::Withhold { max_consecutive: 1 })
+            .seed(42)
+            .build()
+            .unwrap();
+        // One cold-start insert, then 64 scored points to reach
+        // `min_observations`: none can be graded anomalous, however
+        // far apart they sit.
+        for i in 0..65_u32 {
+            let v = f64::from(i) * 1_000.0;
+            let (idx, verdict) = d.process_indexed([v, -v]).unwrap();
+            assert!(!verdict.ready());
+            assert!(idx.is_some(), "warm-up point {i} was withheld");
+        }
+        assert_eq!(d.forest().updates_seen(), 65);
+        assert_eq!(d.withheld_run(), 0);
+    }
+
+    #[test]
+    fn a_withheld_point_carries_no_timestamp() {
+        let (mut d, _) = trained(AnomalyLearning::Withhold { max_consecutive: 4 });
+        let tracked = d.forest().tracked_timestamps();
+        let (idx, verdict) = d.process_indexed_at(OUTLIER, 99).unwrap();
+        assert!(verdict.is_anomaly());
+        assert_eq!(idx, None);
+        assert_eq!(d.forest().tracked_timestamps(), tracked);
+    }
+
+    #[test]
+    fn reset_stats_ends_a_withheld_run() {
+        let (mut d, _) = trained(AnomalyLearning::Withhold { max_consecutive: 8 });
+        let _ = d.process(OUTLIER).unwrap();
+        assert_eq!(d.withheld_run(), 1);
+        d.reset_stats();
+        assert_eq!(d.withheld_run(), 0);
+    }
+
+    #[test]
+    fn quantile_threshold_reads_every_recorded_score() {
+        use rand::{RngExt, SeedableRng};
+        let mut d = ThresholdedForestBuilder::<2>::new()
+            .num_trees(50)
+            .sample_size(64)
+            .min_observations(16)
+            .min_threshold(0.0)
+            .quantile_threshold(0.95)
+            .seed(19)
+            .build()
+            .unwrap();
+        let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(29);
+        // Far fewer scores than the digest buffers before it flushes
+        // on its own: the threshold must already see them all.
+        for _ in 0..64 {
+            let a: f64 = rng.random();
+            let b: f64 = rng.random();
+            d.process([a, b]).unwrap();
+        }
+        let mut digest = d.tdigest.clone();
+        let expected = digest.quantile(0.95).unwrap();
+        assert_eq!(d.current_threshold().to_bits(), expected.max(0.0).to_bits());
     }
 
     #[test]
