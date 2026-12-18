@@ -1,10 +1,10 @@
 # Features
 
-`anomstream-core` is a **streaming anomaly detection toolkit**.
-Three detector families compose with a shared substrate of streaming
-stats, explanation, triage, and hot-path primitives - Random Cut Forest
-is one detector family among several, drawn in wherever isolation-depth
-scoring makes sense.
+Every public module of the `anomstream` workspace, what it does and
+where its source and example live. Three detector families
+(multivariate, per-feature, score-level) share the same streaming
+stats, explanation, triage and hot-path primitives; the Random Cut
+Forest is one of those detectors, not a base the others need.
 
 ## Crate layout
 
@@ -12,23 +12,23 @@ Most entries in this catalogue live in `anomstream-core`; a handful
 live in sibling crates (`anomstream-triage`, `anomstream-hotpath`)
 so their SemVer can evolve at their own cadence:
 
-| Section                                                                                                         | Owning crate             |
-| --------------------------------------------------------------------------------------------------------------- | ------------------------ |
-| Multivariate anomaly detectors                                                                                  | `anomstream-core`        |
-| Per-feature univariate detectors                                                                                | `anomstream-core`        |
-| Score-level drift & regime change                                                                               | `anomstream-core`        |
-| Streaming stats & sketches                                                                                      | `anomstream-core`        |
-| Forest scoring operations                                                                                       | `anomstream-core`        |
-| Explanation & triage → `SeverityBands`, `DiVector`, `AttributionStability`, `ForensicBaseline`, `FeatureGroups` | `anomstream-core`        |
-| Explanation & triage → `SageEstimator`, `PlattCalibrator`                                                       | **`anomstream-triage`**  |
-| SOC & ops → `AlertClusterer`, `LshAlertClusterer`, `FeedbackStore`, `AlertRecord`                               | **`anomstream-triage`**  |
-| Training & retention                                                                                            | `anomstream-core`        |
-| Persistence                                                                                                     | `anomstream-core`        |
-| Observability → `MetricsSink` + metric names table                                                              | `anomstream-core`        |
-| Hot-path integration (eBPF ingress) → `UpdateSampler`, `PrefixRateCap`, `update_channel`                        | **`anomstream-hotpath`** |
-| Security & hardening                                                                                            | `anomstream-core`        |
-| Multi-tenancy                                                                                                   | `anomstream-core`        |
-| Quality                                                                                                         | `anomstream-core`        |
+| Section                                                                                                           | Owning crate             |
+| ----------------------------------------------------------------------------------------------------------------- | ------------------------ |
+| Multivariate anomaly detectors                                                                                    | `anomstream-core`        |
+| Per-feature univariate detectors                                                                                  | `anomstream-core`        |
+| Score-level drift and regime change                                                                               | `anomstream-core`        |
+| Streaming stats and sketches                                                                                      | `anomstream-core`        |
+| Forest scoring operations                                                                                         | `anomstream-core`        |
+| Explanation and triage → `SeverityBands`, `DiVector`, `AttributionStability`, `ForensicBaseline`, `FeatureGroups` | `anomstream-core`        |
+| Explanation and triage → `SageEstimator`, `PlattCalibrator`                                                       | **`anomstream-triage`**  |
+| SOC and ops → `AlertClusterer`, `LshAlertClusterer`, `FeedbackStore`, `AlertRecord`                               | **`anomstream-triage`**  |
+| Training and retention                                                                                            | `anomstream-core`        |
+| Persistence                                                                                                       | `anomstream-core`        |
+| Observability → `MetricsSink` + metric names table                                                                | `anomstream-core`        |
+| Hot-path integration (eBPF ingress) → `UpdateSampler`, `PrefixRateCap`, `update_channel`                          | **`anomstream-hotpath`** |
+| Security and hardening                                                                                            | `anomstream-core`        |
+| Multi-tenancy                                                                                                     | `anomstream-core`        |
+| Quality                                                                                                           | `anomstream-core`        |
 
 Consumers using the [`anomstream`](../meta/) meta-crate see every
 type re-exported under a single import path regardless of the owning
@@ -37,32 +37,34 @@ crate explicitly.
 
 ## Catalogue
 
-This doc catalogues every public module grouped by the same
-taxonomy as the README:
+The README groups the same modules more coarsely; this page adds
+scoring operations, training, persistence, observability, hardening
+and quality:
 
 1. [Multivariate anomaly detectors](#multivariate-anomaly-detectors)
 2. [Per-feature univariate detectors](#per-feature-univariate-detectors)
-3. [Score-level drift & regime change](#score-level-drift--regime-change)
-4. [Streaming stats & sketches](#streaming-stats--sketches)
+3. [Score-level drift and regime change](#score-level-drift-and-regime-change)
+4. [Streaming stats and sketches](#streaming-stats-and-sketches)
 5. [Forest scoring operations](#forest-scoring-operations)
-6. [Explanation & triage](#explanation--triage)
-7. [SOC & ops](#soc--ops)
-8. [Training & retention](#training--retention)
+6. [Explanation and triage](#explanation-and-triage)
+7. [SOC and ops](#soc-and-ops)
+8. [Training and retention](#training-and-retention)
 9. [Persistence](#persistence)
 10. [Observability](#observability)
 11. [Hot-path integration (eBPF ingress)](#hot-path-integration-ebpf-ingress)
-12. [Security & hardening](#security--hardening)
+12. [Security and hardening](#security-and-hardening)
 13. [Multi-tenancy](#multi-tenancy)
 14. [Quality](#quality)
 
-Driven by eBPFsentinel Enterprise needs but kept detector-agnostic -
-none of the modules are required to use any other.
+The modules follow what eBPFsentinel Enterprise needs, but none of
+them requires another: each can be used on its own.
 
 ## Multivariate anomaly detectors
 
-Operate on the joint `[f64; D]` distribution. RCF is the headline
-but the wrappers (shingled / runtime-dim / shadow swap / pool) let
-the same forest ride many shapes of workload.
+Operate on the joint `[f64; D]` distribution. The wrappers around the
+forest adapt it to a scalar stream (shingled), a dimension known only
+at run time, a drift that calls for a fresh forest (shadow swap) and
+one forest per tenant (pool).
 
 ### `RandomCutForest<D>` - bare RCF
 
@@ -73,23 +75,22 @@ sampling without replacement. Built via `ForestBuilder<D>`.
 Hot-path API: `update`, `update_indexed`, `score`, `attribution`,
 `delete`, `delete_by_value`.
 
-Source: `src/forest/`, `src/config.rs`.
+Source: `core/src/forest/`, `core/src/config.rs`.
 
-Examples: `examples/quickstart.rs` (minimal 30-line demo),
-`examples/streaming.rs` (CSV stdin loop),
-`examples/attribution_explain.rs` (top-dim breakdown),
-`examples/with_mimalloc.rs` (allocator swap).
+Examples: `core/examples/quickstart.rs` (minimal 30-line demo),
+`core/examples/streaming.rs` (CSV stdin loop),
+`core/examples/attribution_explain.rs` (top-dim breakdown),
+`core/examples/with_mimalloc.rs` (allocator swap).
 
 ### `ThresholdedForest<D>` - adaptive threshold (TRCF)
 
 Tracks an EMA of the anomaly-score stream and derives a
 continuously updated `mean + z · stddev` threshold. Callers
-receive an `AnomalyGrade` (`score` + `threshold` + `grade ∈ [0, 1]`
-
-- `is_anomaly` + `ready`) instead of comparing a raw score against
-  a magic constant. Inspired by AWS's `TRCF` in
-  `randomcutforest-parkservices`, kept light (no short/long-term
-  duality, no near-threshold heuristics).
+receive an `AnomalyGrade` (`score`, `threshold`, `grade ∈ [0, 1]`,
+`is_anomaly`, `ready`) instead of comparing a raw score against a
+magic constant. Inspired by AWS's `TRCF` in
+`randomcutforest-parkservices`, kept light (no short/long-term
+duality, no near-threshold heuristics).
 
 Built via `ThresholdedForestBuilder<D>`. API: `process`,
 `process_indexed`, `score_only`, `current_threshold`, `stats`,
@@ -97,21 +98,21 @@ Built via `ThresholdedForestBuilder<D>`. API: `process`,
 
 **Two threshold modes** (see `ThresholdMode`):
 
-- `ZSigma { z_factor }` (default, back-compat): `threshold =
-max(min_threshold, mean + z_factor × stddev)` on the EMA stats.
-  Good for Gaussian-like scores (lag-embedded streams with
-  symmetric noise).
+- `ZSigma { z_factor }` (default, back-compat):
+  `threshold = max(min_threshold, mean + z_factor × stddev)` on the
+  EMA stats. Good for Gaussian-like scores (lag-embedded streams
+  with symmetric noise).
 - `Quantile { p }`: `threshold = tdigest.quantile(p)` of the
   streaming score distribution. Robust to the right-skew of
   isolation-depth scores; calibrates directly on the caller's
   alert-rate budget (`p = 0.99` ≈ 1 % firing rate in steady
-  state; `0.999` ≈ 0.1 %). Uses the shipped `TDigest` primitive
-  - no extra deps. Enable via `.quantile_threshold(p)` on the
-    builder.
+  state; `0.999` ≈ 0.1 %). Uses the shipped `TDigest` primitive, so
+  no extra dependency. Enable via `.quantile_threshold(p)` on the
+  builder.
 
-Source: `src/thresholded/`.
+Source: `core/src/thresholded/`.
 
-Example: `examples/thresholded.rs`.
+Example: `core/examples/thresholded.rs`.
 
 ### `ShingledForest<D>` - scalar-stream temporal wrapper
 
@@ -139,9 +140,9 @@ the const-generic `D` **is** the shingle size.
 
 Types: `ShingledForest<D>`, `ShingledForestBuilder<D>`.
 
-Source: `src/shingled.rs`.
+Source: `core/src/shingled.rs`.
 
-Example: `examples/shingled.rs` (periodic sine baseline + three
+Example: `core/examples/shingled.rs` (periodic sine baseline + three
 injected contextual anomalies - dwell / drop / frequency shift).
 
 ### `MatrixProfile` - STOMP time-series discord / motif
@@ -190,7 +191,7 @@ References:
    D. F. Silva, A. Mueen, E. Keogh, _Matrix Profile I: All Pairs
    Similarity Joins for Time Series_, ICDM 2016.
 
-Source: `src/matrix_profile.rs`.
+Source: `core/src/matrix_profile.rs`.
 
 ### `DynamicForest<MAX_D>` - runtime-dim variant
 
@@ -208,7 +209,7 @@ inlining). `DynamicForest` is the escape hatch.
 
 Types: `DynamicForest<MAX_D>`.
 
-Source: `src/dynamic_forest.rs`.
+Source: `core/src/dynamic_forest.rs`.
 
 ### `DriftAwareForest<D>` - shadow swap on drift
 
@@ -224,9 +225,9 @@ from the primary (stable baseline until the swap lands).
 
 Types: `DriftAwareForest<D>`, `DriftRecoveryConfig`.
 
-Source: `src/drift_aware.rs`.
+Source: `core/src/drift_aware.rs`.
 
-Example: `examples/drift_recovery.rs` (2-regime synthetic stream
+Example: `core/examples/drift_recovery.rs` (2-regime synthetic stream
 with ADWIN-triggered shadow spawn + atomic swap after warmup).
 
 ### `TenantForestPool<K, D>` - per-tenant isolation
@@ -259,9 +260,9 @@ for `/healthz` / `/readyz` endpoints - zero-allocation `O(resident)`
 scan, no metrics-sink plumbing required. Helpers `readiness_ratio()`,
 `is_fully_ready()`, `is_at_capacity()` give one-line health gates.
 
-Source: `src/pool/`.
+Source: `core/src/pool/`.
 
-Example: `examples/tenant_pool.rs`.
+Example: `core/examples/tenant_pool.rs`.
 
 ## Per-feature univariate detectors
 
@@ -303,7 +304,7 @@ Types: `PerFeatureEwma<D>`, `PerFeatureEwmaConfig`,
 Reference: J. S. Hunter, _The Exponentially Weighted Moving
 Average_, JQT 18(4), 1986.
 
-Source: `src/per_feature_ewma.rs`.
+Source: `core/src/per_feature_ewma.rs`.
 
 ### `PerFeatureCusum<D>` - parallel two-sided CUSUM
 
@@ -343,7 +344,7 @@ References: E. S. Page, _Continuous Inspection Schemes_,
 Biometrika 41, 1954. D. M. Hawkins & D. H. Olwell, _Cumulative
 Sum Charts and Charting for Quality Improvement_, Springer, 1998.
 
-Source: `src/per_feature_cusum.rs`.
+Source: `core/src/per_feature_cusum.rs`.
 
 ### `FeatureDriftDetector<D>` - PSI / KL drift
 
@@ -361,9 +362,9 @@ invalidating the baseline.
 Types: `FeatureDriftDetector`, `DriftLevel`, `PSI_WATCH_THRESHOLD`,
 `PSI_ALERT_THRESHOLD`.
 
-Source: `src/feature_drift.rs`.
+Source: `core/src/feature_drift.rs`.
 
-## Score-level drift & regime change
+## Score-level drift and regime change
 
 Operate on a scalar anomaly-score stream (or any univariate
 signal). Catch baseline re-centring, regime change, and
@@ -383,9 +384,9 @@ clears everything.
 Types: `CusumConfig`, `DriftKind`, `DriftVerdict`,
 `MetaDriftDetector`.
 
-Source: `src/meta_drift.rs`.
+Source: `core/src/meta_drift.rs`.
 
-Example: `examples/meta_drift.rs`.
+Example: `core/examples/meta_drift.rs`.
 
 ### `AdwinDetector` - adaptive windowing
 
@@ -402,7 +403,7 @@ test. Drives `DriftAwareForest` shadow spawn when paired.
 Types: `AdwinDetector`, `ADWIN_DEFAULT_DELTA`,
 `ADWIN_DEFAULT_WINDOW`.
 
-Source: `src/adwin.rs`.
+Source: `core/src/adwin.rs`.
 
 ### `PotDetector` - SPOT / DSPOT univariate peaks-over-threshold
 
@@ -424,9 +425,9 @@ review targets TSB-AD-M AUC lift 0.583 → 0.80+).
 
 Types: `PotDetector`, `SPOT_DEFAULT_QUANTILE`, `SPOT_DEFAULT_ALERT_P`.
 
-Source: `src/univariate_spot.rs`.
+Source: `core/src/univariate_spot.rs`.
 
-Example: `examples/univariate_spot_bank.rs` (4-dim baseline +
+Example: `core/examples/univariate_spot_bank.rs` (4-dim baseline +
 single-dim and all-dim outlier probes, joint p-value reported).
 
 ### `fisher_combine` - Fisher p-value combination
@@ -438,9 +439,9 @@ closed-form `χ²` survival for even dof.
 
 Types: `fisher_combine`, `chi_squared_survival_even`.
 
-Source: `src/ensemble.rs`.
+Source: `core/src/ensemble.rs`.
 
-## Streaming stats & sketches
+## Streaming stats and sketches
 
 Bounded-memory summaries reused across detectors - updating in
 `O(1)` or `O(log n)` per observation, with read-time queries cheap
@@ -493,16 +494,15 @@ any downstream consumer that needs a cheap streaming
 `variance()` / `std_dev()` both `O(1)`. Layer warmup / decay /
 per-feature arrays on top.
 
-API: `new()` + `update(value: f64)` + `variance()` + `std_dev()`
-
-- Default.
+API: `new()`, `update(value: f64)`, `variance()`, `std_dev()`,
+`Default`.
 
 Types: `OnlineStats`.
 
 Reference: B. P. Welford, _Note on a Method for Calculating
 Corrected Sums of Squares and Products_, Technometrics 4(3), 1962.
 
-Source: `src/online_stats.rs`.
+Source: `core/src/online_stats.rs`.
 
 ### `TDigest` - streaming quantile digest
 
@@ -519,7 +519,7 @@ canonical choice for uniform error across the quantile range.
 
 Types: `TDigest`, `Centroid`, `TDIGEST_DEFAULT_COMPRESSION`.
 
-Source: `src/tdigest.rs`.
+Source: `core/src/tdigest.rs`.
 
 ### `ScoreHistogram` - fixed-bin histogram
 
@@ -532,9 +532,9 @@ pipeline.
 
 Types: `HistogramConfig`, `ScoreHistogram`.
 
-Source: `src/histogram.rs`.
+Source: `core/src/histogram.rs`.
 
-Example: `examples/observability.rs`.
+Example: `core/examples/observability.rs`.
 
 ### `BloomFilter` - probabilistic set membership
 
@@ -576,7 +576,7 @@ References:
 2. A. Kirsch, M. Mitzenmacher, _Less Hashing, Same Performance:
    Building a Better Bloom Filter_, ESA 2006.
 
-Source: `src/bloom.rs`.
+Source: `core/src/bloom.rs`.
 
 ### `CountMinSketch` - probabilistic frequency sketch
 
@@ -606,7 +606,7 @@ Reference: G. Cormode, S. Muthukrishnan, _An Improved Data Stream
 Summary: The Count-Min Sketch and its Applications_, Journal of
 Algorithms 55(1), 2005.
 
-Source: `src/count_min_sketch.rs`.
+Source: `core/src/count_min_sketch.rs`.
 
 ### `HyperLogLog` - probabilistic distinct-count sketch
 
@@ -625,12 +625,11 @@ gives 4 KiB + ≈1.625 % standard error, `p=14` → 16 KiB + 0.81 %,
 Gated behind `std` (uses `std::hash::DefaultHasher` - SipHash).
 
 API: `new(p)` + `with_default_precision()` (`p=12`) +
-`add<T: Hash>(&mut self, v: &T)` + `add_bytes(&mut self, &[u8])`
-
-- `add_hash(&mut self, u64)` (escape hatch for keyed hashers) +
-  `estimate(&self) -> u64` + `merge(&mut self, &Self)` (cross-shard
-  aggregation - per-register max) + `reset()` + accessors
-  (`register_count`, `precision`, `memory_bytes`, `total_added`).
+`add<T: Hash>(&mut self, v: &T)` + `add_bytes(&mut self, &[u8])` +
+`add_hash(&mut self, u64)` (escape hatch for keyed hashers) +
+`estimate(&self) -> u64` + `merge(&mut self, &Self)` (cross-shard
+aggregation - per-register max) + `reset()` + accessors
+(`register_count`, `precision`, `memory_bytes`, `total_added`).
 
 Types: `HyperLogLog`, `HLL_DEFAULT_PRECISION`,
 `HLL_MIN_PRECISION`, `HLL_MAX_PRECISION`.
@@ -644,7 +643,7 @@ References:
    Algorithmic Engineering of a State of the Art Cardinality
    Estimation Algorithm_, EDBT 2013.
 
-Source: `src/hyperloglog.rs`.
+Source: `core/src/hyperloglog.rs`.
 
 ### `SpaceSaving<K>` - deterministic top-K heavy hitters
 
@@ -676,10 +675,9 @@ Gated behind `std` (uses `std::collections::HashMap`).
 API: `new(capacity)` + `with_default_capacity()` (`K = 128`) +
 `observe(K)` + `observe_weighted(K, u64)` (byte-count heavy
 hitters) + `estimate(&K) -> Option<HeavyHitterEntry>` +
-`top_k(n) -> Vec<HeavyHitter<K>>` (ranked descending) + `iter()`
-
-- `reset()` + accessors (`capacity`, `len`, `is_empty`, `total`,
-  `error_bound`).
+`top_k(n) -> Vec<HeavyHitter<K>>` (ranked descending) + `iter()` +
+`reset()` + accessors (`capacity`, `len`, `is_empty`, `total`,
+`error_bound`).
 
 Types: `SpaceSaving<K>`, `HeavyHitter<K>`, `HeavyHitterEntry`,
 `SPACE_SAVING_DEFAULT_CAPACITY`.
@@ -689,7 +687,7 @@ References:
 1. A. Metwally, D. Agrawal, A. El Abbadi, _Efficient Computation
    of Frequent and Top-k Elements in Data Streams_, ICDT 2005.
 
-Source: `src/space_saving.rs`.
+Source: `core/src/space_saving.rs`.
 
 ### `Normalizer<D>` - per-feature min-max / z-score
 
@@ -714,7 +712,7 @@ ZScore guards zero-variance (returns `0.0`).
 
 Types: `Normalizer<D>`, `NormParams`, `NormStrategy`.
 
-Source: `src/normalize.rs`.
+Source: `core/src/normalize.rs`.
 
 ## Forest scoring operations
 
@@ -738,7 +736,7 @@ design so the closure needs no `Send + Sync` bound; preferred for
 hot ingest paths that stream results directly into a writer /
 histogram / alert pipeline.
 
-Example: `examples/bulk_scoring.rs`.
+Example: `core/examples/bulk_scoring.rs`.
 
 ### Score with confidence interval
 
@@ -753,7 +751,7 @@ use `score_early_term` when tail latency matters instead.
 
 Types: `ScoreWithConfidence`, `DEFAULT_CI_Z_FACTOR` (`1.96`).
 
-Source: `src/score_ci.rs`.
+Source: `core/src/score_ci.rs`.
 
 ### Probe-based codisp scoring
 
@@ -774,16 +772,15 @@ walks once per unique leaf, bulk-deletes. Saturates the
 reservoir past batch ≥ sample_size → `EmptyForest`.
 
 `score_codisp_stateless(&point)` / `score_codisp_stateless_many`
+give a **drift-free** codisp estimate via root → leaf descent along
+stored cuts, `max(sibling_mass / subtree_mass)` per depth, zero
+reservoir mutation. Takes `&self`, parallel across trees, preserves
+the frozen baseline exactly. Aggregate AUC 0.763 on NAB, 0.751 on
+TSB-AD-M - ~0.01-0.02 below the mutating variant but 12× faster on
+NAB (1.09 s full corpus vs 12.6 s). Preferred for long eval
+streams.
 
-- **drift-free** codisp estimate via root → leaf descent along
-  stored cuts, `max(sibling_mass / subtree_mass)` per depth, zero
-  reservoir mutation. Takes `&self`, parallel across trees,
-  preserves the frozen baseline exactly. Aggregate AUC 0.763 on
-  NAB, 0.751 on TSB-AD-M - ~0.01-0.02 below the mutating variant
-  but 12× faster on NAB (1.09 s full corpus vs 12.6 s). Preferred
-  for long eval streams.
-
-Source: `src/forest/random_cut_forest.rs`, `src/tree/random_cut_tree.rs`.
+Source: `core/src/forest/random_cut_forest.rs`, `core/src/tree/random_cut_tree.rs`.
 
 ### Fused score + attribution
 
@@ -796,7 +793,7 @@ attribution split share the same `blend × damp` computation.
 
 Types: `ScoreAttributionVisitor`.
 
-Source: `src/visitor/combined.rs`.
+Source: `core/src/visitor/combined.rs`.
 
 ### Early-termination scoring
 
@@ -811,9 +808,9 @@ full parallelism is preferred.
 
 Types: `EarlyTermConfig`, `EarlyTermScore`.
 
-Source: `src/early_term.rs`.
+Source: `core/src/early_term.rs`.
 
-Example: `examples/early_term.rs`.
+Example: `core/examples/early_term.rs`.
 
 ### Trimmed-mean ensemble scoring
 
@@ -835,9 +832,25 @@ scans. Read-only - no tenant creation, no state mutation. Under
 `parallel`, rayon fans out one `score_only` per tenant
 (`O(N)` cost, near-linear at ~6.7 ms for 512 tenants).
 
-Example: `examples/cross_tenant.rs`.
+Example: `core/examples/cross_tenant.rs`.
 
-## Explanation & triage
+### `parallel` and a dedicated thread pool
+
+Enable `parallel` to run per-tree work on rayon workers. Pin a
+dedicated pool via `ForestBuilder::num_threads` to isolate the
+forest from the rest of the application's rayon workload:
+
+```rust,ignore
+let forest = ForestBuilder::<16>::new()
+    .num_trees(100)
+    .sample_size(256)
+    .num_threads(4)
+    .build()?;
+```
+
+`num_threads` is only honoured with `--features parallel`.
+
+## Explanation and triage
 
 _Why_ did this point score high, and _how confident_ is the
 answer? These primitives turn scalar scores into analyst-
@@ -856,9 +869,9 @@ detector types.
 Types: `FeatureGroup`, `FeatureGroups`, `FeatureGroupsBuilder`,
 `GroupScores`.
 
-Source: `src/group_score.rs`.
+Source: `core/src/group_score.rs`.
 
-Example: `examples/group_scores.rs`.
+Example: `core/examples/group_scores.rs`.
 
 ### `AttributionStability` - inter-tree dispersion
 
@@ -870,9 +883,9 @@ stddev across trees alongside the mean. `confidence(dim)` is
 
 Types: `AttributionStability`.
 
-Source: `src/attribution_stability.rs`.
+Source: `core/src/attribution_stability.rs`.
 
-Example: `examples/attribution_stability.rs`.
+Example: `core/examples/attribution_stability.rs`.
 
 ### `SageEstimator<D>` - SAGE Shapley attribution
 
@@ -884,14 +897,13 @@ neither alone does, Shapley distributes the score contribution
 across both. Caller supplies a baseline point (warm-phase mean
 or synthetic null); estimator samples `K` random permutations,
 computes each dim's marginal contribution as it joins the
-coalition, averages. Cost `O(K · D)` forest scores per probe
-
-- batch / forensic replay, not hot-path.
+coalition, averages. Cost `O(K · D)` forest scores per probe, so
+it is for batch or forensic replay, not the hot path.
 
 Types: `SageEstimator<D>`, `SageExplanation<D>`,
 `SAGE_DEFAULT_PERMUTATIONS`, `SAGE_DEFAULT_SEED`.
 
-Source: `src/sage.rs`.
+Source: `triage/src/sage.rs`.
 
 ### `PlattCalibrator` - probability calibration
 
@@ -904,17 +916,16 @@ label-homogeneous sets numerically safe. `calibrate(score)` /
 Intended for audit-defensible alerting policies (SOC2 / NIS2)
 where a raw score is meaningless in compliance paperwork.
 
-Online update via `PlattCalibrator::update_online(score, label,
-lr)` applies one SGD step on the logistic loss per observation
-
-- refine the fit as SOC feedback accumulates without re-running
-  the batch Newton-Raphson solver.
+Online update via `PlattCalibrator::update_online(score, label, lr)`
+applies one SGD step on the logistic loss per observation, to
+refine the fit as SOC feedback accumulates without re-running the
+batch Newton-Raphson solver.
 
 Types: `PlattCalibrator`, `PlattFitConfig`.
 
-Source: `src/calibrator.rs`.
+Source: `triage/src/calibrator.rs`.
 
-Example: `examples/calibrator.rs`.
+Example: `triage/examples/calibrator.rs`.
 
 ### `SeverityBands` / `Severity` - ordinal classification
 
@@ -931,9 +942,9 @@ validates `0 ≤ low < medium < high < critical`;
 
 Types: `Severity`, `SeverityBands`.
 
-Source: `src/severity.rs`.
+Source: `core/src/severity.rs`.
 
-Example: `examples/severity.rs`.
+Example: `core/examples/severity.rs`.
 
 ### `ForensicBaseline<D>` - imputation-like post-hoc baseline
 
@@ -948,11 +959,11 @@ display _observed_ vs _normal expected_ per dim.
 
 Types: `ForensicBaseline`.
 
-Source: `src/forensic.rs`.
+Source: `core/src/forensic.rs`.
 
-Example: `examples/forensic.rs`.
+Example: `core/examples/forensic.rs`.
 
-## SOC & ops
+## SOC and ops
 
 Turn a stream of alerts into something a human analyst can triage
 without drowning - dedup, label, audit, retain.
@@ -990,7 +1001,7 @@ bump clones) to drop the heap traffic.
 Types: `AlertClusterer`, `AlertCluster`, `ClusterDecision`,
 `DEFAULT_MAX_CLUSTERS`, `MAX_TENANTS_PER_CLUSTER`.
 
-Source: `src/alert_cluster.rs`.
+Source: `triage/src/alert_cluster.rs`.
 
 ### `LshAlertClusterer` - LSH-based dedup
 
@@ -1015,7 +1026,7 @@ a constant seed in production.
 
 Types: `LshAlertClusterer`, `LshClusterDecision`.
 
-Source: `src/lsh_cluster.rs`.
+Source: `triage/src/lsh_cluster.rs`.
 
 ### `FeedbackStore<D>` - SOC-label-driven score adjustment
 
@@ -1049,9 +1060,9 @@ Types: `FeedbackStore<D>`, `FeedbackLabel`,
 `FEEDBACK_DEFAULT_CAPACITY`, `FEEDBACK_DEFAULT_SIGMA`,
 `FEEDBACK_DEFAULT_STRENGTH`, `MAX_CAPACITY`.
 
-Source: `src/feedback.rs`.
+Source: `triage/src/feedback.rs`.
 
-Example: `examples/feedback_adjust.rs` (baseline forest + benign
+Example: `triage/examples/feedback_adjust.rs` (baseline forest + benign
 label on an outlier probe, adjusted score drops from 2.23 → 1.23
 on the exact probe and from 2.35 → 1.36 on a nearby one).
 
@@ -1079,7 +1090,7 @@ audit-trail requirements, wrap each emission in `AuditChain`
 
 Types: `AlertRecord`, `AlertContext`, `ALERT_RECORD_VERSION`.
 
-Source: `src/audit.rs`.
+Source: `triage/src/audit.rs`.
 
 ### `AuditChain<K, D>` - tamper-evident HMAC envelope
 
@@ -1102,7 +1113,7 @@ Types: `AuditChain`, `AuditChainEntry`, `verify_audit_chain`,
 `AUDIT_CHAIN_MIN_KEY_LEN`. Pulls `hmac` + `sha2` + `subtle` (all
 no-default-features) and is std-only.
 
-Source: `src/audit_chain.rs`.
+Source: `triage/src/audit_chain.rs`.
 
 ### `PayloadChain` - the same chain over caller-encoded bytes
 
@@ -1129,9 +1140,9 @@ refused at construction and at verification.
 Types: `PayloadChain`, `PayloadChainEntry`, `verify_payload_chain`.
 Same feature (`audit-integrity`) and dependencies as `AuditChain`.
 
-Source: `src/audit_chain.rs`.
+Source: `triage/src/audit_chain.rs`.
 
-## Training & retention
+## Training and retention
 
 ### Cold-start bootstrap
 
@@ -1144,9 +1155,9 @@ Non-finite rows are skipped and tallied in the returned
 
 Types: `BootstrapReport`.
 
-Source: `src/bootstrap.rs`.
+Source: `core/src/bootstrap.rs`.
 
-Example: `examples/bootstrap.rs`.
+Example: `core/examples/bootstrap.rs`.
 
 ### Point timestamps + retention
 
@@ -1160,7 +1171,7 @@ Reservoir eviction cleans the side-map automatically. Per-tenant
 on the pool. Intended for GDPR / NIS2 data retention and
 forensic replay of a specific period.
 
-Example: `examples/retention.rs`.
+Example: `core/examples/retention.rs`.
 
 ### Explicit retraction
 
@@ -1171,7 +1182,7 @@ Intended for SOC-driven false-positive retractions without
 waiting for natural reservoir eviction. Pool variants do **not**
 auto-create tenants on retraction.
 
-Example: `examples/delete_and_scales.rs`.
+Example: `core/examples/delete_and_scales.rs`.
 
 ### Per-dim feature scales
 
@@ -1181,7 +1192,7 @@ wildly different dynamic ranges (packet-rate, protocol ratios,
 entropy, cardinality); pass `1 / stddev[d]` per dim for
 unit-variance normalisation. Mean-centre upstream for full
 z-score. For richer pre-processing pipelines, `Normalizer<D>`
-(see [Streaming stats & sketches](#streaming-stats--sketches))
+(see [Streaming stats and sketches](#streaming-stats-and-sketches))
 supports `MinMax` / `ZScore` / `None` strategies with a batch
 learner.
 
@@ -1206,9 +1217,9 @@ the previous snapshot intact. Versioned envelope
 incompatible versions reject up front before any third-party
 deserialiser runs.
 
-Source: `src/persistence.rs`.
+Source: `core/src/persistence.rs`.
 
-Example: `examples/warm_reload.rs`.
+Example: `core/examples/warm_reload.rs`.
 
 ## Observability
 
@@ -1282,7 +1293,7 @@ Canonical metric names (`metrics::names::*`):
 Every detector exposing these ships a `.with_metrics_sink(Arc<dyn
 MetricsSink>)` chain-style builder; default is `NoopSink`.
 
-Source: `src/metrics.rs`.
+Source: `core/src/metrics.rs`.
 
 ## Hot-path integration (eBPF ingress)
 
@@ -1338,7 +1349,7 @@ Types: `UpdateSampler`, `UpdateProducer<D>`, `UpdateConsumer<D>`,
 `update_channel`, `update_channel_with_sink`,
 `try_update_channel`, `try_update_channel_with_sink`.
 
-Source: `src/lib.rs` (anomstream-hotpath crate).
+Source: `hotpath/src/lib.rs`.
 
 ### `PrefixRateCap` - per-prefix admission rate cap
 
@@ -1372,7 +1383,7 @@ source - documented in `docs/threat_model.md`.
 
 Types: `PrefixRateCap`.
 
-## Security & hardening
+## Security and hardening
 
 [`threat_model.md`](threat_model.md) covers reservoir poisoning,
 evasion via contextual shift, model extraction and classifier-side
@@ -1483,8 +1494,9 @@ test.
   on stable and MSRV, doc, `cargo bench --no-run`, examples,
   `cargo audit`, `cargo deny`, `cargo machete`, CycloneDX SBOM.
 - Publication happens in the release repository, which re-runs the
-  gates on the stamped tree, publishes `core → triage → hotpath →
-anomstream` and attests the `.crate` files.
+  gates on the stamped tree, publishes
+  `core → triage → hotpath → anomstream` and attests the `.crate`
+  files.
 
 ## Multi-tenancy
 
@@ -1503,25 +1515,25 @@ peer group. Tenants below `min_obs` samples are excluded.
 `parallel`; `most_similar` uses a bounded `BinaryHeap<top_n>` for
 `O(N · log top_n)` - microsecond-scale at 512 tenants (~9 µs).
 
-Example: `examples/tenant_similarity.rs`.
+Example: `core/examples/tenant_similarity.rs`.
 
 ## Quality
 
 ### AWS SageMaker conformance
 
-`tests/aws_conformance.rs` asserts the hyperparameter bounds,
+`core/tests/aws_conformance.rs` asserts the hyperparameter bounds,
 score-averaging semantics and reservoir behaviour against the
 published AWS RCF spec. Regression-guards the wire-level
 compatibility story whenever the crate's internals move.
 
 ### Detection-quality regression guards
 
-`tests/detection_quality.rs` pins AUC floors on synthetic
+`core/tests/detection_quality.rs` pins AUC floors on synthetic
 corpora (separable clusters > 0.95, transition > 0.90).
-`tests/nab.rs` (ignored by default, needs `RCF_NAB_PATH`) pins
+`core/tests/nab.rs` (ignored by default, needs `RCF_NAB_PATH`) pins
 the NAB `realKnownCause` weighted aggregate at 0.70 via the
 lag=32 + zscore + smooth(0.02) pipeline.
-`tests/tsb_ad_m.rs` (ignored, needs `RCF_TSB_AD_M_PATH`) exercises
+`core/tests/tsb_ad_m.rs` (ignored, needs `RCF_TSB_AD_M_PATH`) exercises
 the native multivariate path across 192 / 200 files spanning
 D ∈ {2 .. 66}. Two test functions: `tsb_ad_m_aggregate_auc_above_floor`
 runs the fast `score()` path, `tsb_ad_m_codisp_aggregate_auc_above_floor`
@@ -1551,7 +1563,7 @@ needed.
 Types: `vus_pr`, `vus_pr_with_buffer`, `range_auc_pr`,
 `VUS_PR_DEFAULT_MAX_BUFFER`.
 
-Source: `src/vus_pr.rs`.
+Source: `core/src/vus_pr.rs`.
 
 ### `TsbAdMDataset` - TSB-AD-M CSV loader
 
@@ -1569,13 +1581,13 @@ encodings.
 
 Types: `TsbAdMDataset`.
 
-Source: `src/tsb_ad_m.rs`. Paired example:
-`examples/tsb_ad_m_eval.rs` (loads one CSV → `DynamicForest<128>`
+Source: `core/src/tsb_ad_m.rs`. Paired example:
+`core/examples/tsb_ad_m_eval.rs` (loads one CSV → `DynamicForest<128>`
 50/50 split → prints VUS-PR).
 
 ### Property-based fuzz suite
 
-`tests/fuzz_properties.rs` runs eight adversarial properties via
+`core/tests/fuzz_properties.rs` runs eight adversarial properties via
 `proptest` on stable: postcard + JSON roundtrip preserve scores,
 non-finite inputs (`NaN` / ±inf / subnormals) are rejected cleanly
 without poisoning forest state, `score_many` is bit-exact with

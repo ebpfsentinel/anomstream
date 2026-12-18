@@ -1,13 +1,13 @@
-# anomstream threat model
+# Threat model
 
 Scope: adversarial inputs on the ingress path where the
 `anomstream` workspace (`anomstream-core` detectors +
 `anomstream-hotpath` ingress primitives + `anomstream-triage` SOC
-layer) consumes untrusted feature vectors (eBPF network security agent, MSSP
-tenant pool, public-facing API). Out of scope: host compromise of
-the process running the workspace, side-channel attacks on Ed25519
-license verification, upstream supply-chain compromises of rustc /
-dependencies.
+layer) consumes untrusted feature vectors: a network security agent
+fed by eBPF, a pool of forests shared by several tenants, an API
+that scores what the public sends. Out of scope: host compromise of
+the process running the workspace, upstream supply-chain compromises
+of rustc / dependencies.
 
 Referenced: MITRE ATLAS (Adversarial Threat Landscape for AI
 Systems) tactic / technique IDs.
@@ -245,12 +245,9 @@ postcard(record))`. Reordering breaks the next entry's
 ## What is explicitly NOT in the threat model
 
 - Kernel-side eBPF verifier compromise (kernel concern).
-- Compromise of the upstream CTI feeds that drive threat
-  intelligence (out of scope - `anomstream-core` does not consume CTI
-  directly).
-- Attacks on the persistence format (`to_bytes` / `from_bytes`)
-  - the crate enforces versioned envelopes with upfront
-    rejection of incompatible versions, but a compromised
-    serialised state file trivially compromises the loaded
-    detector. Callers must treat forest snapshots as
-    integrity-sensitive (sign + verify out-of-band).
+- Attacks on the persistence format (`to_bytes` / `from_bytes`).
+  The crate enforces versioned envelopes and rejects an
+  incompatible version upfront, but a compromised serialised state
+  file trivially compromises the loaded detector. Callers must
+  treat forest snapshots as integrity-sensitive (sign and verify
+  out-of-band).

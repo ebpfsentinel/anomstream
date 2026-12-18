@@ -4,6 +4,22 @@ Benchmark reference for `anomstream`. Numbers come from Criterion
 (`cargo bench`, wall-clock mean, `mimalloc` pinned); detection-quality
 numbers come from the NAB / TSB-AD-M test corpora.
 
+## Summary
+
+On the [reference hardware](#reference-hardware), forest of 100 trees,
+256 points per tree, 16 features:
+
+| What                                 | Figure                                                  |
+| ------------------------------------ | ------------------------------------------------------- |
+| Score one point                      | **22 µs**                                               |
+| Learn one point                      | **26 µs**                                               |
+| Score and explain in one walk        | **34 µs**, ~40 % less than the two calls apart          |
+| NAB `realKnownCause`, `score_codisp` | ROC-AUC **0.776** (AWS Java 0.757, rrcf 0.748)          |
+| TSB-AD-M, `score_codisp`             | ROC-AUC **0.768** on 192 of 200 series (AWS Java 0.753) |
+
+Read these as orders of magnitude for this machine; the
+[caveats](#caveats) say how far they move.
+
 ## Contents
 
 1. [Methodology](#methodology) - harnesses, hardware, caveats
@@ -76,8 +92,9 @@ would time cross-crate call boundaries the shipped binary does not have.
 - **Hybrid CPU** - six P-cores (CPUs 0-11) and eight E-cores (CPUs
   12-19); the scheduler puts the bench thread and rayon's workers on
   either, so parallel single-probe walks swing up to ~40 % run to run
-  (10-15 % even under `taskset -c 0-11`). Compare a change against a
-  baseline from the same session, never against a number on this page.
+  (10-15 % even under `taskset -c 0-11`). The figures on this page
+  give the order of magnitude; to judge a change, measure the before
+  and the after in the same session.
 - **Parallel ceiling** - `score_many` reaches 5-8× on 14 cores and stops
   there, memory-bandwidth-bound once the working set spills L3.
 - **Fan-out threshold** - single-probe ops below `num_trees × D = 1024`
@@ -571,9 +588,9 @@ warm, 100 trees × 256 sample. Three scoring APIs:
 
 `score_codisp()` (0.776) leads both rrcf (0.748) and AWS Java (0.757);
 stateless (0.763) preserves the frozen baseline and runs 12× faster.
-`tests/nab.rs` pins the aggregate floor at 0.70.
+`core/tests/nab.rs` pins the aggregate floor at 0.70.
 
-**Ablation** (`examples/nab_ablation.rs`, same corpus):
+**Ablation** (`core/examples/nab_ablation.rs`, same corpus):
 
 | Config                                  | Aggregate AUC |
 | --------------------------------------- | ------------- |
@@ -630,14 +647,13 @@ weighted by positive count:
 - `score_codisp()` - probe-based, stride-capped to 50 k eval rows/file;
   leads aggregate **0.768** vs AWS Java 0.753.
 - `score_codisp_stateless()` - no mutation, full eval stream, preserves
-  the frozen baseline at scale; **0.751**, within noise of AWS Java.
+  the frozen baseline at scale; **0.751**, 0.002 below AWS Java.
 
 Caveats: this is point-wise ROC-AUC; the official leaderboard ranks on
-**VUS-PR** (now in-crate, `examples/tsb_ad_m_eval.rs`). RCF is classical -
+**VUS-PR** (now in-crate, `core/examples/tsb_ad_m_eval.rs`). RCF is classical -
 transformer SOTA wins on heavy-physics datasets (SWaT, Daphnet, GECCO)
 where the signature is higher-order cross-channel; RCF stays competitive
-where per-dim statistical drift dominates (Genesis/SMAP/MSL/SVDB), closer
-to eBPFsentinel's production feature mix.
+where per-dim statistical drift dominates (Genesis/SMAP/MSL/SVDB).
 
 ### External baselines (synthetic)
 
@@ -652,6 +668,9 @@ to eBPFsentinel's production feature mix.
 | `randomcutforest-java` 4.4.0                | JVM 26, cold        | 2 090 ± 134 (6 %)    | 8 870 ± 415 (5 %)       | 1.000 ± 0 |
 | `rrcf` 0.4.4                                | Python + NumPy      | 73 ± 3 (4 %)         | 94 150 ± 4 840 (5 %)    | 0.992 ± 0 |
 | `sklearn.IsolationForest`                   | NumPy + Cython      | batch-only           | 136 300 ± 2 450 (2 %)   | 1.000 ± 0 |
+
+The two `score()` rows are separate runs: the single-seed row is one
+run, the 5-seed row is the mean the ratios below are computed from.
 
 - **Updates**: ~8.4× faster than AWS Java, ~240× faster than rrcf, well
   outside the 5-7 % noise floor.
@@ -682,9 +701,7 @@ java -cp "scripts/nab:/tmp/aws-rcf/randomcutforest-core-4.4.0.jar" RcfBenchNab /
 scripts/tsb_ad/fetch.sh /tmp/tsb-ad
 RCF_TSB_AD_M_PATH=/tmp/tsb-ad/TSB-AD-M \
     cargo test --release --test tsb_ad_m --all-features -- --ignored --nocapture
-python3 scripts/tsb_ad/bench_rrcf_tsb_ad.py \
-    --dir /tmp/tsb-ad/TSB-AD-M --max-eval 1500 --workers "$(nproc)"
-javac -cp /tmp/aws-rcf-central/randomcutforest-core-4.4.0.jar scripts/tsb_ad/RcfBenchTsbAd.java
-java -cp scripts/tsb_ad:/tmp/aws-rcf-central/randomcutforest-core-4.4.0.jar \
+javac -cp /tmp/aws-rcf/randomcutforest-core-4.4.0.jar scripts/tsb_ad/RcfBenchTsbAd.java
+java -cp scripts/tsb_ad:/tmp/aws-rcf/randomcutforest-core-4.4.0.jar \
     RcfBenchTsbAd /tmp/tsb-ad/TSB-AD-M 50000
 ```

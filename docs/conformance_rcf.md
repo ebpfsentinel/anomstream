@@ -1,12 +1,14 @@
-# AWS SageMaker Conformance
+# Conformance to the AWS Random Cut Forest
 
-`anomstream-core` enforces the documented AWS `SageMaker` hyperparameter
-bounds at build time. Beyond these invariants the library does not
+`anomstream-core` enforces at build time the hyperparameter bounds
+documented by AWS, from SageMaker (`feature_dim`, `num_trees`,
+`num_samples_per_tree`, the `3σ` threshold) and from the Java library
+`randomcutforest-by-aws` (`time_decay`, `initial_accept_fraction`). Beyond these invariants the library does not
 aim for bit-exact parity with
 [aws/random-cut-forest-by-aws](https://github.com/aws/random-cut-forest-by-aws) -
 feature evolution is driven by eBPFsentinel Enterprise needs.
 
-Regression test: `tests/aws_conformance.rs` pins every row below.
+Regression test: `core/tests/aws_conformance.rs` pins every row below.
 
 | AWS specification                                            | `anomstream-core` mapping                                                                                              |
 | ------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
@@ -46,12 +48,12 @@ Extensions beyond the AWS signature:
   level → delete). Matches AWS Java / rrcf scoring semantic;
   ~25× slower than `score()` post the rayon-per-tree parallel
   walk + delete refactor. On NAB `realKnownCause` it lifts
-  aggregate AUC 0.719 → 0.776. Mutates the reservoir per probe
-  - known baseline drift on long streams, see
-    `score_codisp_stateless`.
+  aggregate AUC 0.719 → 0.776. Mutates the reservoir per probe,
+  so the baseline drifts on long streams; see
+  `score_codisp_stateless`.
 - `score_codisp_stateless` - non-mutating codisp estimate via
-  root → leaf descent along stored cuts, `max(sibling_mass /
-subtree_mass)` per depth. Takes `&self`, rayon-parallel across
+  root → leaf descent along stored cuts,
+  `max(sibling_mass / subtree_mass)` per depth. Takes `&self`, rayon-parallel across
   trees, preserves the frozen-baseline promise exactly (zero
   reservoir churn). Aggregate AUC 0.763 on NAB, 0.751 on
   TSB-AD-M - ~0.01-0.02 below the mutating variant, ~12×
@@ -71,49 +73,24 @@ subtree_mass)` per depth. Takes `&self`, rayon-parallel across
   for heterogeneous multi-tenant / MSSP deployments. Zero-pads
   inputs shorter than `MAX_D`; preserves the const-generic
   hot-path semantics.
-- `SageEstimator<D>` (`sage`) - Monte-Carlo permutation-sampling
-  Shapley attribution (Covert NeurIPS 2020). Interaction-aware
-  alternative to the marginal `DiVector` attribution.
-- `LshAlertClusterer` (`lsh_cluster`) - O(1) bucket-hash
-  alternative to the cosine-similarity `AlertClusterer`. Scales
-  to MSSP-volume alert streams.
-- `PlattCalibrator::update_online` - SGD step per labelled
-  observation. Refine an existing batch fit as feedback
-  accumulates.
-- `FeedbackStore<D>` + `FeedbackLabel` (`feedback` module) -
-  SOC-analyst-label ingestion (Das et al. `arXiv:1708.09441`).
-  Analyst labels (`Benign` / `Confirmed`) fold into a bounded
-  ledger; `adjust(probe, raw_score)` returns a Gaussian-kernel-
-  weighted adjustment (Benign pulls down, Confirmed pushes up),
-  forest untouched. Lightweight alternative to full AAD per-leaf
-  weight learning - swap in later if AUC gap justifies.
 - `AdwinDetector` + `DriftAwareForest` (`adwin` + `drift_aware`
   modules) - ADWIN adaptive-window change-point detector (Bifet
   SDM 2007) + shadow-forest swap policy for drift recovery.
   Closes the "PSI fires Alert but baseline stays stale" gap: on
   trigger, spawn a shadow forest; swap atomically after
   `shadow_warmup` observations. `min_primary_age` anti-flap guard.
-- `PotDetector` + `fisher_combine` (`univariate_spot` +
-  `ensemble` modules) - streaming Peaks-Over-Threshold univariate
-  bank (Siffer KDD 2017) + Fisher's p-value combination for joint
-  anomaly signal across K feature dims. Orthogonal ensemble head
-  to catch per-dim marginal drift that isolation depth misses on
-  heterogeneously-distributed multivariate features.
 - `ShingledForest<D>` - scalar-stream wrapper with internal
   ring-buffer shingling. Captures temporal autocorrelation that
   bare isolation depth misses on periodic / dwell / beaconing
   signals. Matches the shape of AWS Java `RotateShingle`; fixes
   NAB `rogue_agent_key_hold` / SWaT contextual-anomaly floors.
-- `hot_path` module - eBPF-ingress building blocks:
-  `UpdateSampler` (stride / per-flow-hash 1-in-N admission, with
-  `new_keyed` variant using a 128-bit `getrandom` secret to
-  defeat MITRE ATLAS `AML.T0020` reservoir-poisoning sprays),
-  bounded MPSC `channel::<D>(cap)` returning
-  `(UpdateProducer, UpdateConsumer)` for classifier/updater
-  thread split with drop-on-full counter, `PrefixRateCap`
-  fixed-bucket per-prefix admission cap,
-  `RandomCutForest::score_trimmed` robust ensemble aggregator.
-  Full adversarial threat model in `docs/threat_model.md`.
+- `RandomCutForest::score_trimmed` - robust ensemble aggregator
+  that drops the extreme per-tree scores before averaging.
+
+The rest of the workspace (per-feature and score-level detectors,
+sketches, SOC triage, hot-path ingress) has no AWS counterpart; it
+is catalogued in [features.md](features.md), and its adversarial
+model in [threat_model.md](threat_model.md).
 
 Deliberately absent from `anomstream-core` (out of scope for streaming
 network anomaly detection):
@@ -124,19 +101,3 @@ network anomaly detection):
 - Internal shingling + rotation
 - GLAD locally adaptive variant
 - Label / Attribute generics (`AugmentedRCF`)
-
-## `parallel` and dedicated thread pool
-
-Enable `parallel` to run per-tree work on rayon workers. Pin a
-dedicated pool via `ForestBuilder::num_threads` to isolate the
-forest from the rest of the application's rayon workload:
-
-```rust,ignore
-let forest = ForestBuilder::<16>::new()
-    .num_trees(100)
-    .sample_size(256)
-    .num_threads(4)
-    .build()?;
-```
-
-`num_threads` is only honoured with `--features parallel`.
