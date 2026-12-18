@@ -66,10 +66,11 @@ fn non_unit_scales_change_scoring() {
         reference.update([v, v + 0.5]).unwrap();
         scaled.update([v, v + 0.5]).unwrap();
     }
-    // Probe on an uneven dimension - with scale [10, 0.1] dim 0 is
-    // exaggerated and dim 1 is compressed, so the anomaly profile
-    // differs from the reference forest.
-    let probe = [1.0_f64, 1.5];
+    // The stream lies on a line, so a probe on that line is cut the
+    // same way whatever the scales. A probe off the line is not: with
+    // scale [10, 0.1] its offset on dim 1 is compressed and weighs
+    // far less against the spread on dim 0.
+    let probe = [1.0_f64, 2.5];
     let s_ref: f64 = reference.score(&probe).unwrap().into();
     let s_sc: f64 = scaled.score(&probe).unwrap().into();
     assert_ne!(
