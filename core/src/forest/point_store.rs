@@ -171,10 +171,19 @@ impl<const D: usize> PointStore<D> {
         self.points.len()
     }
 
-    /// Number of live (refcount > 0) entries.
+    /// Number of live entries, in constant time.
+    ///
+    /// Every free slot sits on the free list exactly once:
+    /// [`add`](Self::add) pops the slot it refills, and
+    /// [`set_free`](Self::set_free) and
+    /// [`drop_unreferenced`](Self::drop_unreferenced) push only a slot
+    /// they have just emptied. A restored store is held to the same
+    /// invariant before it is accepted, so the live count is the slot
+    /// count minus the free-list length and no separate counter can
+    /// drift from the slots.
     #[must_use]
     pub fn live_count(&self) -> usize {
-        self.points.iter().filter(|slot| slot.is_some()).count()
+        self.points.len().saturating_sub(self.free_list.len())
     }
 
     /// Insert `point` into the next free slot (or grow). The new
@@ -484,6 +493,43 @@ mod tests {
             s.decr_ref(idx).unwrap_err(),
             RcfError::InvalidConfig(_)
         ));
+    }
+
+    #[test]
+    fn live_count_matches_a_slot_scan_across_free_and_reuse() {
+        fn scanned<const D: usize>(s: &PointStore<D>) -> usize {
+            (0..s.capacity()).filter(|&i| s.point(i).is_some()).count()
+        }
+        let mut s = PointStore::<2>::new().unwrap();
+        assert_eq!(s.live_count(), 0);
+        let a = s.add([0.0, 0.0]).unwrap();
+        let b = s.add([1.0, 1.0]).unwrap();
+        let c = s.add([2.0, 2.0]).unwrap();
+        assert_eq!(s.live_count(), 3);
+        assert_eq!(s.live_count(), scanned(&s));
+
+        // One slot released through the refcount path, one through
+        // the never-adopted path.
+        s.incr_ref(a).unwrap();
+        s.decr_ref(a).unwrap();
+        s.set_free(a).unwrap();
+        s.drop_unreferenced(b).unwrap();
+        assert_eq!(s.live_count(), 1);
+        assert_eq!(s.live_count(), scanned(&s));
+
+        // A refused release leaves the count alone.
+        assert!(s.set_free(a).is_err());
+        s.incr_ref(c).unwrap();
+        assert!(s.set_free(c).is_err());
+        assert_eq!(s.live_count(), 1);
+
+        // Reuse of a freed slot does not grow the slot vector.
+        s.add([3.0, 3.0]).unwrap();
+        s.add([4.0, 4.0]).unwrap();
+        s.add([5.0, 5.0]).unwrap();
+        assert_eq!(s.capacity(), 4);
+        assert_eq!(s.live_count(), 4);
+        assert_eq!(s.live_count(), scanned(&s));
     }
 
     #[test]
