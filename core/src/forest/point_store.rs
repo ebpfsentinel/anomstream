@@ -50,7 +50,7 @@ use crate::tree::PointAccessor;
 pub struct PointStore<const D: usize> {
     /// Per-slot point payload. `None` slots are free. Serialised
     /// through [`point_slots_serde`] because `serde` does not yet
-    /// implement [`Deserialize`] for `[T; N]` at arbitrary `N`.
+    /// implement `Deserialize` for `[T; N]` at arbitrary `N`.
     #[cfg_attr(feature = "serde", serde(with = "point_slots_serde"))]
     points: Vec<Option<[f64; D]>>,
     /// Per-slot reference count (number of trees currently holding

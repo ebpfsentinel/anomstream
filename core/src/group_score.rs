@@ -105,7 +105,7 @@ impl FeatureGroup {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct FeatureGroups {
-    /// Ordered list of groups. Output of [`RandomCutForest::group_scores`]
+    /// Ordered list of groups. Output of [`crate::RandomCutForest::group_scores`]
     /// preserves this order so a caller-facing UI can pin columns.
     groups: Vec<FeatureGroup>,
     /// Largest index referenced across every group - used to check
