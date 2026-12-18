@@ -155,8 +155,10 @@ variance above: the `(100, 256, 14)` update reads slower than the
 Per-tree work (~`D × depth`, a few hundred ns) is near rayon's dispatch
 floor, so a _single_ ensemble walk fans out only when
 `num_trees × D >= 1024` (`PARALLEL_FANOUT_MIN_WORK`). Every single-probe
-walk (update, delete, score, attribution, fused and aggregate) reads the
-same threshold.
+read walk (score, attribution, fused and aggregate) and delete read that
+constant. The insert walk of an update reads its own,
+`UPDATE_FANOUT_MIN_WORK`, which is defined as equal to it for the reason
+below.
 
 **One threshold, not one per walk.** Each op alone crosses over at a
 different point (update ~3200, score ~1400, attribution ~400), but a
@@ -192,6 +194,18 @@ being serial. `update_indexed` + `delete` shows the same picture (serial
 **Cost.** An update-only loop (warm-up) pays for the shared threshold
 between 1024 and ~3200 units: 15.7 µs serial vs 35.1 µs parallel at
 `(100, 256, 16)`.
+
+**The update gate is separate, its value is not.** `UPDATE_FANOUT_MIN_WORK`
+exists so the update gate can be moved on its own, and it is not moved:
+raising it alone to keep `(100, 256, 16)` updates serial would put every
+score-then-update stream between the two thresholds on the mixed arm of
+the table above (95.3 µs against 47.8 at 1600 units). The serial insert
+walk now reclaims evicted slots as it goes instead of collecting them
+into a list, and the parallel one merges its per-chunk lists inside the
+reduction; neither change is reflected in the figures of this section,
+and no row times a stream with both gates raised together. Both
+thresholds are to be re-measured on `forest_stream` and `forest_update`
+before either value changes.
 
 **Consumer shape** - eBPFsentinel Enterprise runs `D = 14` at 100 trees,
 1400 units: parallel for both `update` and `score`, the faster pair in

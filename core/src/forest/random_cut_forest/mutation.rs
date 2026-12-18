@@ -1,5 +1,7 @@
 //! Per-tree insert and delete work behind `update` and `delete`.
 
+use alloc::collections::BTreeMap;
+#[cfg(feature = "parallel")]
 use alloc::vec::Vec;
 
 use super::TreeSlot;
@@ -10,47 +12,67 @@ use crate::forest::point_store::PointStore;
 use crate::sampler::SamplerOp;
 use crate::tree::PointAccessor;
 
-/// Per-tree insert work - returns the list of evicted point indices
-/// whose refcount just hit zero so the caller can finalise the slot
-/// freeing single-threaded after the (possibly parallel) block.
+/// Serial insert walk: feeds `new_idx` to every tree on the calling
+/// thread and reclaims, as it goes, each slot whose last reference an
+/// eviction just dropped (together with its timestamp).
 ///
-/// Fans out over rayon `par_chunks_mut` when the `parallel` feature
-/// is on *and* the ensemble is large enough for the fan-out to pay
-/// ([`fan_out_pays`]); otherwise walks the trees on the calling
-/// thread. The point store is borrowed immutably from the closures -
-/// refcount mutations are atomic, slot mutations happen only through
-/// `&mut PointStore` outside the parallel block.
-pub(super) fn update_trees<const D: usize>(
+/// Nothing is collected: a tree evicts at most one point per update,
+/// and reclaiming it before the next tree runs is equivalent to
+/// reclaiming it after the walk. No tree holds a reference to a slot
+/// whose count reached zero, and the freed slot cannot be handed out
+/// again before the walk ends because the new point was stored before
+/// it started.
+pub(super) fn update_trees_serial<const D: usize>(
+    trees: &mut [TreeSlot<D>],
+    store: &mut PointStore<D>,
+    timestamps: &mut BTreeMap<usize, u64>,
+    new_idx: usize,
+) -> RcfResult<()> {
+    for slot in trees.iter_mut() {
+        if let Some(evicted) = process_tree_update(slot, store, new_idx)? {
+            store.set_free(evicted)?;
+            timestamps.remove(&evicted);
+        }
+    }
+    Ok(())
+}
+
+/// Parallel insert walk: fans `new_idx` out over rayon
+/// `par_chunks_mut` and returns the evicted point indices whose
+/// refcount just hit zero, for the caller to reclaim single-threaded
+/// once the workers are done.
+///
+/// The point store is borrowed immutably from the closures - refcount
+/// mutations are atomic, slot mutations happen only through
+/// `&mut PointStore` outside the parallel block. The per-chunk lists
+/// are merged by the reduction itself, and an empty list owns no
+/// buffer, so the walk allocates only for a slot that is actually
+/// reclaimed.
+#[cfg(feature = "parallel")]
+pub(super) fn update_trees_parallel<const D: usize>(
     trees: &mut [TreeSlot<D>],
     store: &PointStore<D>,
     new_idx: usize,
 ) -> RcfResult<Vec<usize>> {
-    #[cfg(feature = "parallel")]
-    if fan_out_pays(trees.len(), D) {
-        use rayon::prelude::*;
-        let chunk_size = trees.len().div_ceil(rayon::current_num_threads()).max(1);
-        let chunks: RcfResult<Vec<Vec<usize>>> = trees
-            .par_chunks_mut(chunk_size)
-            .map(|chunk| -> RcfResult<Vec<usize>> {
-                let mut local = Vec::new();
-                for slot in chunk {
-                    local.extend(process_tree_update(slot, store, new_idx)?);
-                }
+    use rayon::prelude::*;
+    let chunk_size = trees.len().div_ceil(rayon::current_num_threads()).max(1);
+    trees
+        .par_chunks_mut(chunk_size)
+        .map(|chunk| -> RcfResult<Vec<usize>> {
+            let mut local = Vec::new();
+            for slot in chunk {
+                local.extend(process_tree_update(slot, store, new_idx)?);
+            }
+            Ok(local)
+        })
+        .try_reduce(Vec::new, |mut merged: Vec<usize>, mut local: Vec<usize>| {
+            if merged.is_empty() {
                 Ok(local)
-            })
-            .collect();
-        let mut flat = Vec::new();
-        for c in chunks? {
-            flat.extend(c);
-        }
-        return Ok(flat);
-    }
-
-    let mut out = Vec::new();
-    for slot in trees.iter_mut() {
-        out.extend(process_tree_update(slot, store, new_idx)?);
-    }
-    Ok(out)
+            } else {
+                merged.append(&mut local);
+                Ok(merged)
+            }
+        })
 }
 
 /// Per-tree delete - rayon `par_chunks_mut` across `trees` when the
@@ -116,7 +138,7 @@ pub(super) fn process_tree_delete<const D: usize>(
     }
 }
 
-/// Single-tree branch of [`update_trees`]: feeds the new index to
+/// Single-tree step of the insert walks: feeds the new index to
 /// the sampler, applies the resulting `Inserted` / `Replaced` /
 /// `Rejected` op to the tree + refcounts. Returns the evicted index
 /// when [`PointStore::decr_ref`] reports it just hit zero; a tree

@@ -1,7 +1,9 @@
 //! When an ensemble walk is worth a rayon fan-out.
 
 /// Work-units (`num_trees × D`) from which a per-tree rayon fan-out
-/// beats the serial walk, for every ensemble walk but codisp.
+/// beats the serial walk, for every read walk but codisp and for
+/// delete. The insert walk reads its own constant,
+/// [`UPDATE_FANOUT_MIN_WORK`].
 ///
 /// One threshold rather than one per walk, because a streaming caller
 /// runs an update then a read on every event, and a serial walk
@@ -41,6 +43,27 @@
 #[cfg(feature = "parallel")]
 pub(super) const PARALLEL_FANOUT_MIN_WORK: usize = 1024;
 
+/// Work-units (`num_trees × D`) from which the insert walk of an
+/// update fans out over rayon.
+///
+/// A constant of its own, so the update gate can move without
+/// touching the read walks, but held equal to
+/// [`PARALLEL_FANOUT_MIN_WORK`] by the measurements in that table. A
+/// loop that only updates stays cheaper serially up to ~3200 units,
+/// yet an update that stays serial while the read that follows it
+/// fans out is the mixed arm, the slowest column on every row: at
+/// 1600 units it costs about twice either pure arm. Raising this
+/// value alone would move the streaming detector, which scores then
+/// updates on every event, onto that arm for every ensemble between
+/// the two thresholds.
+///
+/// To be re-measured: the table predates the insert walk reclaiming
+/// slots in place on the serial arm, and it does not time a
+/// score-then-update loop under a raised update gate with the read
+/// gate raised alongside it.
+#[cfg(feature = "parallel")]
+pub(super) const UPDATE_FANOUT_MIN_WORK: usize = PARALLEL_FANOUT_MIN_WORK;
+
 /// Tree count from which a codisp walk fans out, whatever `D`.
 ///
 /// Codisp work does not scale with `D`: the stateless walk follows
@@ -71,6 +94,16 @@ pub(super) const CODISP_FANOUT_MIN_TREES: usize = 200;
 #[inline]
 pub(super) fn fan_out_pays(num_trees: usize, d: usize) -> bool {
     num_trees.saturating_mul(d) >= PARALLEL_FANOUT_MIN_WORK
+}
+
+/// Whether the insert walk of an update over `num_trees` trees of `D`
+/// dimensions is expected to beat the serial walk when fanned out.
+///
+/// See [`UPDATE_FANOUT_MIN_WORK`] for the calibration.
+#[cfg(feature = "parallel")]
+#[inline]
+pub(super) fn update_fan_out_pays(num_trees: usize, d: usize) -> bool {
+    num_trees.saturating_mul(d) >= UPDATE_FANOUT_MIN_WORK
 }
 
 /// Whether a per-tree rayon fan-out of a codisp walk over `num_trees`

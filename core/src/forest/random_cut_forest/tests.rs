@@ -58,6 +58,25 @@ fn fan_out_gate_matches_calibrated_crossover() {
     assert!(fan_out_pays(100, 64)); // 6400
 }
 
+/// The insert walk has its own gate. It is held on the read gate, so
+/// no ensemble updates serially and then reads on rayon.
+#[cfg(feature = "parallel")]
+#[test]
+fn update_fan_out_gate_follows_the_read_gate() {
+    for (trees, d) in [
+        (100, 4),
+        (50, 16),
+        (64, 16),
+        (100, 14),
+        (100, 16),
+        (100, 64),
+    ] {
+        assert_eq!(update_fan_out_pays(trees, d), fan_out_pays(trees, d));
+    }
+    assert!(update_fan_out_pays(usize::MAX, 2));
+    assert!(!update_fan_out_pays(0, usize::MAX));
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn codisp_fan_out_gate_counts_trees_not_dimensions() {

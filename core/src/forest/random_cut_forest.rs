@@ -558,34 +558,39 @@ impl<const D: usize> RandomCutForest<D> {
 
         let new_idx = self.point_store.add(point)?;
 
-        #[cfg(feature = "parallel")]
-        let pool = self.pool.clone();
-
         let Self {
             trees,
             point_store,
             timestamps,
+            #[cfg(feature = "parallel")]
+            pool,
             ..
         } = self;
-        let store: &PointStore<D> = point_store;
 
-        // Entering the dedicated pool costs a thread hop, so only do it
-        // when `update_trees` will actually fan out.
+        // The serial walk reclaims evicted slots as it goes. The
+        // fanned-out walk only reads the store, so its evictions come
+        // back as a list and are reclaimed here, single-threaded.
+        // Entering the dedicated pool costs a thread hop, paid only on
+        // that arm.
         #[cfg(feature = "parallel")]
-        let pending_frees =
-            if let Some(p) = pool.as_deref().filter(|_| fan_out_pays(trees.len(), D)) {
-                p.install(|| update_trees(trees, store, new_idx))?
+        {
+            if update_fan_out_pays(trees.len(), D) {
+                let store: &PointStore<D> = point_store;
+                let pending_frees = match pool.as_deref() {
+                    Some(p) => p.install(|| update_trees_parallel(trees, store, new_idx))?,
+                    None => update_trees_parallel(trees, store, new_idx)?,
+                };
+                for evicted in pending_frees {
+                    point_store.set_free(evicted)?;
+                    timestamps.remove(&evicted);
+                }
             } else {
-                update_trees(trees, store, new_idx)?
-            };
+                update_trees_serial(trees, point_store, timestamps, new_idx)?;
+            }
+        }
 
         #[cfg(not(feature = "parallel"))]
-        let pending_frees = update_trees(trees, store, new_idx)?;
-
-        for evicted in pending_frees {
-            point_store.set_free(evicted)?;
-            timestamps.remove(&evicted);
-        }
+        update_trees_serial(trees, point_store, timestamps, new_idx)?;
 
         if point_store.ref_count(new_idx) == 0 {
             point_store.drop_unreferenced(new_idx)?;
@@ -709,8 +714,10 @@ mod scoring;
 mod walks;
 
 #[cfg(feature = "parallel")]
-use fanout::fan_out_pays;
-use mutation::{delete_from_trees, update_trees};
+use fanout::{fan_out_pays, update_fan_out_pays};
+#[cfg(feature = "parallel")]
+use mutation::update_trees_parallel;
+use mutation::{delete_from_trees, update_trees_serial};
 
 // Compile-time Send + Sync assertions.
 const _: fn() = || {
