@@ -1,13 +1,15 @@
 //! [`Visitor`] trait used by
 //! [`crate::tree::RandomCutTree::traverse`] to dispatch per-node
-//! callbacks during a root→leaf walk, plus the two production
-//! visitors:
+//! callbacks during a walk from the root to a leaf, plus the
+//! production visitors:
 //!
 //! - [`scalar_score::ScalarScoreVisitor`] - expected-inverse-depth
 //!   anomaly scoring per Guha et al. (2016).
 //! - [`attribution::AttributionVisitor`] - per-feature
 //!   [`crate::DiVector`] attribution exposing which dimensions drove
 //!   the score.
+//! - [`combined::ScoreAttributionVisitor`] - both of the above in
+//!   one walk.
 
 use crate::domain::{BoundingBox, Cut};
 
@@ -20,7 +22,7 @@ pub use attribution::AttributionVisitor;
 pub use combined::ScoreAttributionVisitor;
 pub use scalar_score::ScalarScoreVisitor;
 
-/// Trait implemented by anyone observing a root→leaf traversal of a
+/// Trait implemented by anyone observing a root-to-leaf traversal of a
 /// [`crate::tree::RandomCutTree`].
 ///
 /// `D` is the per-point dimensionality of the tree being walked. The
@@ -36,7 +38,12 @@ pub use scalar_score::ScalarScoreVisitor;
 /// # Contract
 ///
 /// - `accept_internal` is called once per ancestor on the path from
-///   the root to the leaf, in root→leaf order.
+///   the root to the leaf, from the root down. A visitor that
+///   answers `true` to
+///   [`skips_zero_probability_nodes`](Visitor::skips_zero_probability_nodes)
+///   is not called for the ancestors whose box already holds the
+///   queried point; the `depth` of the calls it does receive is
+///   unchanged.
 /// - `accept_leaf` is called exactly once, on the leaf where the walk
 ///   stops.
 /// - `result` is called exactly once, after the traversal finishes.
@@ -100,6 +107,26 @@ pub trait Visitor<const D: usize> {
     /// traversal computes the full per-dim breakdown.
     #[must_use]
     fn needs_per_dim_prob(&self) -> bool {
+        false
+    }
+
+    /// Whether [`accept_internal`](Self::accept_internal) leaves this
+    /// visitor exactly as it was when `prob_cut` is `0.0` and every
+    /// entry of `per_dim_prob` is `0.0`.
+    ///
+    /// A node whose bounding box holds the queried point has that
+    /// probability, and so has every node above it, since a box
+    /// encloses the boxes below. When this returns `true` the
+    /// traversal follows the stored cuts while the box holds the
+    /// point, and calls `accept_internal` only from the first node
+    /// whose box does not: the result is bit for bit the one of the
+    /// full walk, and a containment test replaces the probability
+    /// kernel on the nodes skipped.
+    ///
+    /// The default is `false`: every ancestor is reported. Override
+    /// to `true` only when the no-op property above holds.
+    #[must_use]
+    fn skips_zero_probability_nodes(&self) -> bool {
         false
     }
 }

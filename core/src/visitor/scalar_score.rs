@@ -116,6 +116,13 @@ impl<const D: usize> Visitor<D> for ScalarScoreVisitor {
         self.survival = 0.0;
     }
 
+    // A zero probability adds `survival * 0.0` to a non-negative
+    // accumulator and multiplies the survival by `1.0`.
+    #[inline]
+    fn skips_zero_probability_nodes(&self) -> bool {
+        true
+    }
+
     #[inline]
     fn result(self) -> AnomalyScore {
         let score = self.accumulated * normalizer(self.total_mass);

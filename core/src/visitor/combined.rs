@@ -131,6 +131,11 @@ impl<const D: usize> Visitor<D> for ScoreAttributionVisitor<'_> {
         true
     }
 
+    #[inline]
+    fn skips_zero_probability_nodes(&self) -> bool {
+        true
+    }
+
     fn result(self) -> (AnomalyScore, DiVector) {
         let raw = self.accumulated * normalizer(self.total_mass);
         let clamped = if raw.is_finite() { raw.max(0.0) } else { 0.0 };

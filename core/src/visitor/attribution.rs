@@ -131,6 +131,11 @@ impl<const D: usize> Visitor<D> for AttributionVisitor<'_> {
         true
     }
 
+    #[inline]
+    fn skips_zero_probability_nodes(&self) -> bool {
+        true
+    }
+
     fn result(self) -> DiVector {
         let mut di = self.di;
         scale_to_score(&mut di, self.total_mass);

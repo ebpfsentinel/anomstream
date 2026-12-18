@@ -709,6 +709,14 @@ impl<const D: usize> RandomCutTree<D> {
     /// stored cuts, dispatching callbacks to `visitor`. Returns the
     /// visitor's final output.
     ///
+    /// A visitor that declares
+    /// [`Visitor::skips_zero_probability_nodes`] is not called for
+    /// the ancestors whose bounding box already holds `point`: the
+    /// walk follows the cuts while the box holds the point, testing
+    /// the box and evaluating nothing, and evaluates the cut
+    /// probabilities only from the first box that does not hold it.
+    /// Its output is bit for bit the one of the full walk.
+    ///
     /// # Errors
     ///
     /// - [`RcfError::EmptyForest`] when the tree is empty.
@@ -725,7 +733,11 @@ impl<const D: usize> RandomCutTree<D> {
         let Some(root) = self.root else {
             return Err(RcfError::EmptyForest);
         };
-        self.walk_every_node(root, point, points, &mut visitor)?;
+        if visitor.skips_zero_probability_nodes() {
+            self.walk_below_enclosing_box(root, point, points, &mut visitor)?;
+        } else {
+            self.walk_every_node(root, point, points, &mut visitor)?;
+        }
         Ok(visitor.result())
     }
 
@@ -739,6 +751,39 @@ impl<const D: usize> RandomCutTree<D> {
     ) -> RcfResult<()> {
         let mut node = root;
         let mut depth = 0_usize;
+        while node.is_internal() {
+            node = self.visit_internal(node, depth, point, visitor)?;
+            depth += 1;
+        }
+        self.visit_leaf(node, depth, point, points, visitor)
+    }
+
+    /// Walk reporting only the internal nodes whose box does not hold
+    /// `point`.
+    ///
+    /// Boxes are nested along a path, so "holds the point" is true
+    /// from the root down to some depth and false below it. The walk
+    /// descends by the cuts alone while the box holds the point, which
+    /// costs one comparison pass per level and stops at the first
+    /// dimension that sticks out, then evaluates the probabilities
+    /// from there down to the leaf without testing a box again.
+    fn walk_below_enclosing_box<V: Visitor<D>, P: PointAccessor<D> + ?Sized>(
+        &self,
+        root: NodeRef,
+        point: &[f64],
+        points: &P,
+        visitor: &mut V,
+    ) -> RcfResult<()> {
+        let mut node = root;
+        let mut depth = 0_usize;
+        while node.is_internal() {
+            let (data, bbox) = self.store.internal_with_bbox(node)?;
+            if !bbox.contains(point) {
+                break;
+            }
+            node = data.child_towards(point);
+            depth += 1;
+        }
         while node.is_internal() {
             node = self.visit_internal(node, depth, point, visitor)?;
             depth += 1;
@@ -853,7 +898,7 @@ impl<const D: usize> RandomCutTree<D> {
     /// which turns a root-to-leaf descent into an endless loop - and
     /// each child must name its parent back. Masses must add up, the
     /// box of an internal node must enclose the box of each internal
-    /// child,
+    /// child (the traversal stops testing boxes on that nesting),
     /// cuts must name a real dimension and a finite value, and the
     /// reverse index must agree with the leaves: each leaf resolves
     /// through an index mapped to it, and its mass equals the number
@@ -1033,7 +1078,9 @@ mod tests {
     use rand::SeedableRng;
     use rand_chacha::ChaCha8Rng;
 
-    use crate::visitor::Visitor;
+    use crate::visitor::{
+        AttributionVisitor, ScalarScoreVisitor, ScoreAttributionVisitor, Visitor,
+    };
 
     /// Visitor that records the path it observed. Generic over `D` so
     /// the trait impl matches every test tree dimensionality.
@@ -1358,6 +1405,256 @@ mod tests {
                 .unwrap_err(),
             RcfError::NaNValue
         ));
+    }
+
+    /// Reference walk: forwards every callback and leaves
+    /// `skips_zero_probability_nodes` at its default, so the tree
+    /// reports every internal node from the root down, as a plain
+    /// top-down traversal does.
+    struct EveryNode<V>(V);
+    impl<const D: usize, V: Visitor<D>> Visitor<D> for EveryNode<V> {
+        type Output = V::Output;
+        fn accept_internal(
+            &mut self,
+            depth: usize,
+            mass: u64,
+            cut: &Cut,
+            bbox: &BoundingBox<D>,
+            prob: f64,
+            per_dim: &[f64],
+        ) {
+            self.0
+                .accept_internal(depth, mass, cut, bbox, prob, per_dim);
+        }
+        fn accept_leaf(
+            &mut self,
+            depth: usize,
+            mass: u64,
+            point_idx: usize,
+            leaf_point: &[f64; D],
+            matches: bool,
+        ) {
+            self.0
+                .accept_leaf(depth, mass, point_idx, leaf_point, matches);
+        }
+        fn result(self) -> Self::Output {
+            self.0.result()
+        }
+        fn needs_per_dim_prob(&self) -> bool {
+            self.0.needs_per_dim_prob()
+        }
+    }
+
+    /// Records `(depth, probability bits)` of every internal callback
+    /// and the depth of the leaf, with or without the skip.
+    struct ProbRecorder {
+        skip: bool,
+        internals: Vec<(usize, u64)>,
+        leaf_depth: Option<usize>,
+    }
+    impl ProbRecorder {
+        fn new(skip: bool) -> Self {
+            Self {
+                skip,
+                internals: Vec::new(),
+                leaf_depth: None,
+            }
+        }
+    }
+    impl<const D: usize> Visitor<D> for ProbRecorder {
+        type Output = (Vec<(usize, u64)>, Option<usize>);
+        fn accept_internal(
+            &mut self,
+            depth: usize,
+            _mass: u64,
+            _cut: &Cut,
+            _bbox: &BoundingBox<D>,
+            prob: f64,
+            _per_dim: &[f64],
+        ) {
+            self.internals.push((depth, prob.to_bits()));
+        }
+        fn accept_leaf(
+            &mut self,
+            depth: usize,
+            _mass: u64,
+            _point_idx: usize,
+            _leaf_point: &[f64; D],
+            _matches: bool,
+        ) {
+            self.leaf_depth = Some(depth);
+        }
+        fn result(self) -> Self::Output {
+            (self.internals, self.leaf_depth)
+        }
+        fn skips_zero_probability_nodes(&self) -> bool {
+            self.skip
+        }
+    }
+
+    fn unit(rng: &mut ChaCha8Rng) -> f64 {
+        <ChaCha8Rng as rand::RngExt>::random::<f64>(rng)
+    }
+
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|v| v.to_bits()).collect()
+    }
+
+    /// Tree built from seeded points with repeated coordinates, then
+    /// thinned by removals, with the points it resolves through.
+    fn churned_tree<const D: usize>(seed: u64) -> (RandomCutTree<D>, Vec<[f64; D]>) {
+        let mut rng = fresh_rng(seed);
+        let mut points: Vec<[f64; D]> = Vec::new();
+        for i in 0..300_usize {
+            let p = if i % 7 == 6 {
+                points[i / 2]
+            } else {
+                let mut p = [0.0_f64; D];
+                for slot in &mut p {
+                    *slot = unit(&mut rng) * 100.0;
+                }
+                p
+            };
+            points.push(p);
+        }
+        let mut t = RandomCutTree::<D>::new(512).unwrap();
+        for (i, p) in points.iter().enumerate() {
+            t.add(i, p, &points, &mut rng).unwrap();
+        }
+        for i in (1..300).step_by(3) {
+            t.delete(i, &points).unwrap();
+        }
+        (t, points)
+    }
+
+    /// Stored points, removed points, points inside the root box,
+    /// points outside it on one dimension, on every dimension, and
+    /// far away.
+    fn queries<const D: usize>(seed: u64, points: &[[f64; D]]) -> Vec<[f64; D]> {
+        let mut rng = fresh_rng(seed ^ 0x5eed);
+        let mut out: Vec<[f64; D]> = points.to_vec();
+        for k in 0..200_usize {
+            let mut q = [0.0_f64; D];
+            for slot in &mut q {
+                *slot = unit(&mut rng) * 100.0;
+            }
+            match k % 4 {
+                0 => {}
+                1 => q[k % D] = 100.0 + unit(&mut rng) * 50.0,
+                2 => {
+                    for slot in &mut q {
+                        *slot = -*slot;
+                    }
+                }
+                _ => q[k % D] = -1.0e9 * unit(&mut rng),
+            }
+            out.push(q);
+        }
+        out
+    }
+
+    /// Scores, attributions and the fused pair of the skipping walk
+    /// against the walk that reports every node, bit for bit.
+    fn assert_skip_matches_every_node<const D: usize>(
+        t: &RandomCutTree<D>,
+        points: &[[f64; D]],
+        queries: &[[f64; D]],
+    ) {
+        let mass = t.store().view(t.root().unwrap()).unwrap().mass();
+        for q in queries {
+            let fast = t
+                .traverse(q, points, ScalarScoreVisitor::new(mass))
+                .unwrap();
+            let full = t
+                .traverse(q, points, EveryNode(ScalarScoreVisitor::new(mass)))
+                .unwrap();
+            assert_eq!(fast.into_inner().to_bits(), full.into_inner().to_bits());
+
+            let fast = t
+                .traverse(q, points, AttributionVisitor::new(q, mass).unwrap())
+                .unwrap();
+            let full = t
+                .traverse(
+                    q,
+                    points,
+                    EveryNode(AttributionVisitor::new(q, mass).unwrap()),
+                )
+                .unwrap();
+            assert_eq!(bits(fast.high()), bits(full.high()));
+            assert_eq!(bits(fast.low()), bits(full.low()));
+
+            let (fast_score, fast_di) = t
+                .traverse(q, points, ScoreAttributionVisitor::new(q, mass).unwrap())
+                .unwrap();
+            let (full_score, full_di) = t
+                .traverse(
+                    q,
+                    points,
+                    EveryNode(ScoreAttributionVisitor::new(q, mass).unwrap()),
+                )
+                .unwrap();
+            assert_eq!(
+                fast_score.into_inner().to_bits(),
+                full_score.into_inner().to_bits()
+            );
+            assert_eq!(bits(fast_di.high()), bits(full_di.high()));
+            assert_eq!(bits(fast_di.low()), bits(full_di.low()));
+        }
+    }
+
+    #[test]
+    fn skipping_walk_is_bit_identical_to_the_full_walk() {
+        for seed in [1_u64, 2, 3, 4, 5, 6] {
+            // 1 and 3 dimensions run the scalar tail alone, 4 the
+            // vector lane alone, 6 and 9 both.
+            let (t, points) = churned_tree::<1>(seed);
+            assert_skip_matches_every_node(&t, &points, &queries(seed, &points));
+            let (t, points) = churned_tree::<3>(seed);
+            assert_skip_matches_every_node(&t, &points, &queries(seed, &points));
+            let (t, points) = churned_tree::<4>(seed);
+            assert_skip_matches_every_node(&t, &points, &queries(seed, &points));
+            let (t, points) = churned_tree::<6>(seed);
+            assert_skip_matches_every_node(&t, &points, &queries(seed, &points));
+            let (t, points) = churned_tree::<9>(seed);
+            assert_skip_matches_every_node(&t, &points, &queries(seed, &points));
+        }
+    }
+
+    #[test]
+    fn skipped_nodes_are_the_zero_probability_head_of_the_path() {
+        let (t, points) = churned_tree::<4>(11);
+        let mut skipped = 0_usize;
+        for q in queries(11, &points) {
+            let (full, full_leaf) = t.traverse(&q, &points, ProbRecorder::new(false)).unwrap();
+            let (kept, kept_leaf) = t.traverse(&q, &points, ProbRecorder::new(true)).unwrap();
+            assert_eq!(full_leaf, kept_leaf);
+            assert_eq!(full_leaf, Some(full.len()));
+            let head = full.len() - kept.len();
+            assert!(full[..head].iter().all(|&(_, prob)| prob == 0));
+            assert_eq!(&full[head..], kept.as_slice());
+            assert!(kept.first().is_none_or(|&(_, prob)| prob != 0));
+            skipped += head;
+        }
+        assert!(skipped > 0);
+    }
+
+    #[test]
+    fn skipping_walk_holds_on_a_long_chain() {
+        // Points spaced by powers of two on both sides of zero: a
+        // uniform cut over their range peels the largest ones off
+        // first, so the tree is a long chain.
+        let points: Vec<[f64; 1]> = (0..120_i32)
+            .flat_map(|i| [[2.0_f64.powi(i)], [-(2.0_f64.powi(i))]])
+            .collect();
+        let mut rng = fresh_rng(99);
+        let mut t = RandomCutTree::<1>::new(512).unwrap();
+        for (i, p) in points.iter().enumerate() {
+            t.add(i, p, &points, &mut rng).unwrap();
+        }
+        assert!(t.max_depth().unwrap() > 64);
+        let mut qs = points.clone();
+        qs.extend([[0.0], [-3.0], [1.5], [3.0e150], [f64::MAX]]);
+        assert_skip_matches_every_node(&t, &points, &qs);
     }
 
     #[test]

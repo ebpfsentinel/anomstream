@@ -134,6 +134,21 @@ machine, so they are not current figures.
   32 B record (cut, children, parent, mass) plus a `16 × D` B bounding
   box held in a parallel array, so a descent that follows the cuts
   reads two records per cache line and no box.
+- `score`, `attribution` and the fused walk skip every ancestor whose
+  box already holds the probe (its cut probability is exactly zero):
+  the descent tests containment while the box holds the probe and runs
+  the box kernel only from the first box that does not. The results are
+  bit for bit those of the full walk.
+- Measured against the previous layout on an 8-core Broadwell build
+  host, `forest_throughput`, both binaries alternated three times,
+  medians: `forest_update` 6 to 19 % faster up to 16 dimensions and
+  level at 64; `forest_attribution` 2 to 10 % faster; `forest_score`
+  within 5 % either way from 100 trees up, 10 % faster at 4 dimensions
+  and 11 % slower at 50 trees of 128 points. The bench probes with
+  uniform random points, which almost never fall inside a box below
+  the root, so it measures the walk where it skips nothing: the box
+  read from a second array is then a cost with no saving. The other
+  figures in this document predate the split layout.
 
 Across shapes:
 
